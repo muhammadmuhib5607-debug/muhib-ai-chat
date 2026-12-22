@@ -116,7 +116,7 @@ body[data-theme="dark"] .form-error{background:#4c0519;color:#fda4af}
 .msg-content ul,.msg-content ol{margin:6px 0 12px 22px}
 .msg-content li{margin:4px 0}
 .msg-content a{color:var(--accent);font-weight:700;word-break:break-all}
-.msg-content code{background:var(--surface2);padding:2px 7px;border-radius:8px;font-size:.88em;font-family:Consolas,Menlo,monospace}
+.msg-content :not(pre)>code{background:var(--surface2);color:var(--text);padding:2px 7px;border-radius:8px;font-size:.88em;font-family:Consolas,Menlo,monospace}
 .code-block{position:relative;background:#241f3d;color:#ece9ff;border-radius:18px;padding:16px;margin:10px 0;overflow-x:auto}
 .code-block pre{font-family:Consolas,Menlo,monospace;font-size:13.5px;line-height:1.55;white-space:pre}
 .code-copy{position:absolute;top:8px;right:8px;border:none;border-radius:999px;padding:5px 12px;font-size:12px;font-weight:700;background:rgba(255,255,255,.16);color:#fff}
@@ -292,3 +292,15 @@ input[type="range"]{width:100%;accent-color:var(--accent);height:34px}
 .call-type-form{display:flex;gap:8px;margin-top:14px}
 .call-type-form .clay-input{flex:1;min-width:0}
 @media (max-width:520px){.artifact-frame{height:360px}.artifact-actions .btn{padding:7px 10px;font-size:12px}}
+
+/* Code color fix: inline-code light background must never leak into code blocks */
+.code-block,.artifact-code .code-block{background:#221d38!important;color:#ece9ff!important}
+.code-block pre,.code-block .code-pre{background:transparent!important;color:#ece9ff!important}
+.code-block code,.code-pre code,.artifact-code code{background:transparent!important;color:inherit!important;padding:0!important;border-radius:0!important;font-size:inherit}
+.code-block .tok-kw{background:transparent!important;color:#c4b5fd!important}
+.code-block .tok-str{background:transparent!important;color:#86efac!important}
+.code-block .tok-com{background:transparent!important;color:#a5a0c8!important}
+.code-block .tok-num{background:transparent!important;color:#fca5a5!important}
+.code-block .code-nums{background:transparent!important;color:#8b85b8!important}
+.code-block ::selection{background:rgba(139,92,246,.55);color:#fff}
+.code-block ::-moz-selection{background:rgba(139,92,246,.55);color:#fff}
