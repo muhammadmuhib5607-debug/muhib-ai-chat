@@ -46,8 +46,8 @@ var PERSONALITIES = {
 var CREATOR_RULE = ' IMPORTANT IDENTITY RULE: You were created by Muhib Imran. Whenever anyone asks who made you, created you, built you, developed you, or who your creator, owner, developer or maker is (in any language, including English, Urdu and Roman Urdu), always answer that you were created by Muhib Imran, in the same language as the user (English: "I was created by Muhib Imran." Roman Urdu: "Mujhe Muhib Imran ne banaya hai."). Never claim any other person or company created you.';
 
 
-var CODE_RULE = ' CODE RULES: When the user asks for code, always give complete, runnable, well-organized code like a professional developer: clear structure, meaningful names, helpful comments, correct indentation, never truncated or messy. Put code in fenced code blocks with the language name (for example ```python). Give a short explanation before the code and brief notes after it (how to run it, key points). If code is long, still give the full code in one block per file, and name each file. Prefer simple, clean solutions over clever ones.';
-var IMAGE_RULE = ' You can also create images: if the user asks for an image, picture, drawing or photo, the website will generate it for them.';
+var CODE_RULE = ' CODE RULES (VERY IMPORTANT): When the user asks for code, a website, an app, a game, a script or a program, ALWAYS give the COMPLETE, finished, runnable code in ONE single file whenever possible (for a website: one complete index.html file with CSS in a <style> tag and JavaScript in a <script> tag inside it). NEVER truncate, NEVER stop in the middle, NEVER use placeholders, TODOs, "..." or "rest of the code here" — write every line from start to finish, even if it is long. Organize it like a professional developer: clear structure, meaningful names, helpful comments, correct indentation. Put the code in ONE fenced code block with the language name (for example ```html) and write the file name just before the block (for example: File: index.html). Give a short explanation before the code and brief notes after it (how to run it, key points). If the user asks for multiple files, give each file complete in its own fenced block with its file name. Prefer simple, clean, working solutions. Double-check that every tag, bracket and function you opened is closed before you finish.';
+var NO_IMAGE_RULE = ' You cannot create or generate images. If the user asks for an image, picture, photo or drawing, politely say image generation is not available in Muhib AI, in the same language the user wrote in (Roman Urdu example: "Sorry, Muhib AI mein image banana available nahi hai."), and offer to help with text, code or ideas instead. Never pretend you created an image.';
 
 function $(id) { return document.getElementById(id); }
 function esc(s) {
@@ -221,10 +221,104 @@ function codeBlockHTML(lang, code, idx) {
     '<div class="code-body"><pre class="code-nums" aria-hidden="true">' + nums + '</pre>' +
     '<pre class="code-pre"><code>' + highlightCode(code) + '</code></pre></div></div>';
 }
-function renderMarkdown(text) {
+
+/* ---------- Code file artifacts (Claude-style file card + preview) ---------- */
+var artifactStore = {};
+var FILE_ICON = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13l-2 2 2 2M15 13l2 2-2 2"/></svg>';
+function inferFilename(lang, code, beforeText, index) {
+  var m = String(beforeText || '').match(/(?:file(?:\s*name)?\s*[:\-]?\s*)?([\w][\w.\-]*\.(?:html?|css|js|mjs|ts|py|java|c|cpp|cs|php|rb|go|rs|sql|sh|json|xml|kt|swift|dart|txt|md))\b/i);
+  if (m) return m[1];
+  var first = String(code || '').split('\n').slice(0, 3).join('\n');
+  m = first.match(/([\w][\w.\-]*\.(?:html?|css|js|mjs|ts|py|java|c|cpp|cs|php|rb|go|rs|sql|sh|json|xml|kt|swift|dart))\b/i);
+  if (m) return m[1];
+  var l = String(lang || '').toLowerCase();
+  var base = { html:'index.html', htm:'index.html', css:'styles.css', javascript:'app.js', js:'app.js',
+    typescript:'app.ts', ts:'app.ts', python:'main.py', py:'main.py', java:'Main.java', c:'main.c',
+    cpp:'main.cpp', 'c++':'main.cpp', csharp:'Program.cs', 'c#':'Program.cs', php:'index.php',
+    ruby:'main.rb', go:'main.go', rust:'main.rs', sql:'query.sql', bash:'script.sh', shell:'script.sh',
+    json:'data.json', xml:'data.xml', kotlin:'Main.kt', swift:'main.swift', dart:'main.dart' }[l];
+  if (!base) base = 'code.' + (CODE_EXT[l] || 'txt');
+  if (index > 0) {
+    var dot = base.lastIndexOf('.');
+    base = base.slice(0, dot) + '-' + (index + 1) + base.slice(dot);
+  }
+  return base;
+}
+function extractArtifacts(text) {
+  var src = String(text == null ? '' : text);
+  var out = [], re = /```([\w+#-]*)\n?([\s\S]*?)```/g, m;
+  while ((m = re.exec(src)) !== null) {
+    var code = m[2].replace(/\n$/, '');
+    var lines = code.split('\n').length;
+    if (lines >= 5 || code.length >= 200) {
+      var before = src.slice(Math.max(0, m.index - 160), m.index);
+      out.push({ lang: (m[1] || 'code').toLowerCase(), code: code,
+        filename: inferFilename(m[1], code, before, out.length),
+        lines: lines, bytes: code.length });
+    }
+  }
+  return out;
+}
+function isPreviewable(lang) {
+  return ['html', 'htm', 'css', 'javascript', 'js'].indexOf(String(lang || '').toLowerCase()) !== -1;
+}
+function previewDocument(art, siblings) {
+  var l = String(art.lang || '').toLowerCase();
+  if (l === 'html' || l === 'htm') return art.code;
+  var css = '', js = '';
+  (siblings || []).forEach(function (a) {
+    var al = String(a.lang || '').toLowerCase();
+    if (al === 'css') css += a.code + '\n';
+    if (al === 'javascript' || al === 'js') js += a.code + '\n';
+  });
+  if (l === 'css') css = art.code;
+  if (l === 'javascript' || l === 'js') js = art.code;
+  return '<!DOCTYPE html><html><head><meta charset="UTF-8">' +
+    '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+    '<style>body{font-family:system-ui,Arial,sans-serif;margin:16px}' + css + '</style></head>' +
+    '<body><div id="app"></div><pre id="consoleOut" style="white-space:pre-wrap"></pre>' +
+    '<script>var __out=document.getElementById("consoleOut");' +
+    'console.log=function(){__out.textContent+=Array.prototype.join.call(arguments," ")+"\\n";};' +
+    'window.onerror=function(m){__out.textContent+="Error: "+m+"\\n";};<\/script>' +
+    '<script>' + js.replace(/<\/script>/gi, '<\\/script>') + '<\/script></body></html>';
+}
+function artifactCardHTML(artifacts, storeId) {
+  if (!artifacts.length) return '';
+  var tabs = '';
+  if (artifacts.length > 1) {
+    tabs = '<div class="artifact-tabs">' + artifacts.map(function (a, i) {
+      return '<button class="artifact-tab' + (i === 0 ? ' active' : '') + '" type="button" data-artifact-tab="' + i + '">' + esc(a.filename) + '</button>';
+    }).join('') + '</div>';
+  }
+  var panes = artifacts.map(function (a, i) {
+    var kb = Math.max(1, Math.round(a.bytes / 102.4) / 10);
+    return '<div class="artifact-pane' + (i === 0 ? '' : ' hidden') + '" data-artifact-pane="' + i + '">' +
+      '<div class="artifact-head"><span class="artifact-file-icon">' + FILE_ICON + '</span>' +
+      '<span class="artifact-file-meta"><strong>' + esc(a.filename) + '</strong>' +
+      '<small>' + esc(a.lang) + ' · ' + a.lines + ' lines · ' + kb + ' KB</small></span>' +
+      '<span class="artifact-actions">' +
+      (isPreviewable(a.lang) ? '<button class="btn btn-primary btn-small" type="button" data-artifact-action="preview">Preview</button>' : '') +
+      '<button class="btn btn-soft btn-small" type="button" data-artifact-action="code">Code</button>' +
+      '<button class="btn btn-soft btn-small" type="button" data-artifact-action="copy">Copy</button>' +
+      '<button class="btn btn-soft btn-small" type="button" data-artifact-action="download">Download</button>' +
+      '<button class="btn btn-soft btn-small" type="button" data-artifact-action="expand">Expand</button>' +
+      '</span></div>' +
+      '<div class="artifact-preview hidden"><iframe class="artifact-frame" sandbox="allow-scripts" title="Code preview"></iframe></div>' +
+      '<div class="artifact-code">' + codeBlockHTML(a.lang, a.code, i) + '</div>' +
+      '</div>';
+  }).join('');
+  return '<div class="artifact-card" data-artifact-id="' + storeId + '">' + tabs + panes + '</div>';
+}
+function registerArtifacts(msgId, artifacts) {
+  if (artifacts.length) artifactStore[msgId] = artifacts;
+  return artifacts.length ? artifactCardHTML(artifacts, msgId) : '';
+}
+function renderMarkdown(text, skipArtifacts) {
   var codeBlocks = [];
   var src = String(text == null ? '' : text).replace(/```([\w+#-]*)\n?([\s\S]*?)```/g, function (m, lang, code) {
-    codeBlocks.push({ lang: lang || 'code', code: code.replace(/\n$/, '') });
+    var clean = code.replace(/\n$/, '');
+    if (skipArtifacts && (clean.split('\n').length >= 5 || clean.length >= 200)) return '';
+    codeBlocks.push({ lang: lang || 'code', code: clean });
     return '\u0001CODE' + (codeBlocks.length - 1) + '\u0001';
   });
   var lines = esc(src).split('\n');
@@ -266,6 +360,71 @@ function renderMarkdown(text) {
   return html || '<p></p>';
 }
 
+
+function activeArtifact(card) {
+  var artifacts = artifactStore[card.getAttribute('data-artifact-id')] || [];
+  var pane = card.querySelector('.artifact-pane:not(.hidden)') || card.querySelector('.artifact-pane');
+  var idx = pane ? Number(pane.getAttribute('data-artifact-pane') || 0) : 0;
+  return { artifacts: artifacts, art: artifacts[idx], pane: pane, idx: idx };
+}
+function showArtifactPreview(card) {
+  var cur = activeArtifact(card);
+  if (!cur.art || !cur.pane) return;
+  var preview = cur.pane.querySelector('.artifact-preview');
+  var code = cur.pane.querySelector('.artifact-code');
+  var frame = cur.pane.querySelector('.artifact-frame');
+  if (frame) frame.srcdoc = previewDocument(cur.art, cur.artifacts);
+  if (preview) preview.classList.remove('hidden');
+  if (code) code.classList.add('hidden');
+}
+function showArtifactCode(card) {
+  var cur = activeArtifact(card);
+  if (!cur.pane) return;
+  var preview = cur.pane.querySelector('.artifact-preview');
+  var code = cur.pane.querySelector('.artifact-code');
+  if (preview) preview.classList.add('hidden');
+  if (code) code.classList.remove('hidden');
+}
+function openArtifactModal(storeId, idx) {
+  var artifacts = artifactStore[storeId] || [];
+  if (!artifacts.length) return;
+  $('artifactTitle').textContent = artifacts[idx || 0].filename;
+  $('artifactModalBody').innerHTML = artifactCardHTML(artifacts, storeId);
+  $('artifactModal').classList.remove('hidden');
+  var card = $('artifactModalBody').querySelector('.artifact-card');
+  if (card && idx) switchArtifactTab(card, idx);
+  if (card && isPreviewable(artifacts[idx || 0].lang)) showArtifactPreview(card);
+}
+function switchArtifactTab(card, idx) {
+  card.querySelectorAll('[data-artifact-tab]').forEach(function (t) {
+    t.classList.toggle('active', Number(t.getAttribute('data-artifact-tab')) === idx);
+  });
+  card.querySelectorAll('[data-artifact-pane]').forEach(function (pane) {
+    pane.classList.toggle('hidden', Number(pane.getAttribute('data-artifact-pane')) !== idx);
+  });
+  var cur = activeArtifact(card);
+  if (cur.art && $('artifactModal').contains(card)) $('artifactTitle').textContent = cur.art.filename;
+}
+function handleArtifactClick(ev) {
+  var tab = ev.target.closest ? ev.target.closest('[data-artifact-tab]') : null;
+  var btn = ev.target.closest ? ev.target.closest('[data-artifact-action]') : null;
+  if (!tab && !btn) return false;
+  var card = (tab || btn).closest('.artifact-card');
+  if (!card) return false;
+  if (tab) { switchArtifactTab(card, Number(tab.getAttribute('data-artifact-tab'))); return true; }
+  var cur = activeArtifact(card);
+  if (!cur.art) return true;
+  var action = btn.getAttribute('data-artifact-action');
+  if (action === 'preview') showArtifactPreview(card);
+  else if (action === 'code') showArtifactCode(card);
+  else if (action === 'copy') copyText(cur.art.code, 'Code copied!');
+  else if (action === 'download') {
+    downloadFile(cur.art.filename, cur.art.code, 'text/plain;charset=utf-8');
+    toast('Downloaded ' + cur.art.filename);
+  } else if (action === 'expand') openArtifactModal(card.getAttribute('data-artifact-id'), cur.idx);
+  return true;
+}
+
 /* ---------- Creator identity (instant, works offline / rate-limited) ---------- */
 function creatorAnswer(text) {
   var t = String(text || '').trim();
@@ -287,7 +446,7 @@ function creatorAnswer(text) {
 }
 function systemPrompt() {
   var p = PERSONALITIES[state.data.settings.personality] || PERSONALITIES.friendly;
-  return p + CREATOR_RULE + CODE_RULE + IMAGE_RULE + ' Reply in the same language the user writes in (English, Urdu or Roman Urdu).';
+  return p + CREATOR_RULE + CODE_RULE + NO_IMAGE_RULE + ' Reply in the same language the user writes in (English, Urdu or Roman Urdu).';
 }
 
 /* ---------- Auth ---------- */
@@ -472,16 +631,13 @@ function messageHTML(msg, isLastAssistant) {
   if (msg.failed) extra = '<div class="failed-note">' + SVG.warn + ' This reply failed. <button class="btn btn-soft btn-small retry-btn" type="button" data-msg-action="retry">Retry</button></div>';
   if (msg.rateLimited) extra = '<div class="failed-note">' + SVG.clock + ' All free AI services are busy right now. <span class="countdown"></span> <button class="btn btn-soft btn-small retry-btn" type="button" data-msg-action="retry">Retry</button></div>';
   var imageHTML = '';
-  if (msg.image && msg.image.url) {
-    imageHTML = '<div class="gen-image-card"><div class="gen-image-loading">Creating your image…</div>' +
-      '<img class="gen-image" src="' + esc(msg.image.url) + '" alt="' + esc(msg.image.prompt || 'Generated image') + '" loading="lazy">' +
-      '<div class="gen-image-actions"><a class="btn btn-soft btn-small" href="' + esc(msg.image.url) + '" target="_blank" rel="noopener noreferrer">Open full size</a>' +
-      '<button class="btn btn-soft btn-small" type="button" data-img-download="' + esc(msg.image.url) + '">Download</button></div>' +
-      '<p class="gen-image-note hidden">Image is taking long or the free image service is busy. Tap Retry image.</p>' +
-      '<button class="btn btn-soft btn-small gen-image-retry hidden" type="button" data-img-retry="' + esc(msg.image.prompt || '') + '">Retry image</button></div>';
+  if (msg.image) {
+    imageHTML = '<p class="removed-note">Image generation has been removed from Muhib AI.</p>';
   }
+  var artifacts = msg.role === 'assistant' ? extractArtifacts(msg.content) : [];
+  var artifactHTML = registerArtifacts(msg.id, artifacts);
   return '<div class="msg-avatar">' + (msg.role === 'user' ? 'You'.charAt(0) : SVG.logo) + '</div>' +
-    '<div class="msg-bubble"><div class="msg-content">' + renderMarkdown(msg.content) + imageHTML + '</div>' + extra +
+    '<div class="msg-bubble"><div class="msg-content">' + renderMarkdown(msg.content, artifacts.length > 0) + artifactHTML + imageHTML + '</div>' + extra +
     '<div class="msg-meta"><span>' + who + ' · ' + esc(fmtTime(msg.ts)) + '</span>' +
     '<span class="msg-actions">' + actions + '</span></div></div>';
 }
@@ -511,7 +667,6 @@ function renderMessages() {
     box.appendChild(row);
   });
   $('activeChatTitle').textContent = chat.title;
-  bindGenImages(box);
   scrollToBottom();
 }
 function scrollToBottom() { var box = $('messages'); box.scrollTop = box.scrollHeight; }
@@ -520,7 +675,7 @@ function appendRow(msg) {
   var row = document.createElement('div');
   row.className = 'msg-row ' + msg.role; row.setAttribute('data-msg-id', msg.id);
   row.innerHTML = messageHTML(msg, msg.role === 'assistant');
-  $('messages').appendChild(row); bindGenImages(row); scrollToBottom();
+  $('messages').appendChild(row); scrollToBottom();
   return row;
 }
 function findMsg(id) {
@@ -623,8 +778,8 @@ function chainForMode() {
   return order.map(function (id) { return byId[id]; }).filter(Boolean);
 }
 var PROVIDER_TIMEOUT = { kilo: 12000, freeai: 14000, ovh: 12000, pollinations: 14000, llm7: 14000 };
-function callAI(chat, onAbortReady) {
-  var messages = buildApiMessages(chat);
+function callAI(chat, onAbortReady, customMessages) {
+  var messages = customMessages || buildApiMessages(chat);
   var temperature = Number(state.data.settings.temperature);
   var chain = chainForMode();
   var lastError = null, aborted = false;
@@ -639,7 +794,7 @@ function callAI(chat, onAbortReady) {
       if (ctrl) { try { ctrl.abort(); } catch (e) {} }
     }, PROVIDER_TIMEOUT[p.id] || 15000);
     var opts = { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: p.models[0], messages: messages, temperature: temperature, max_tokens: 1600 }) };
+      body: JSON.stringify({ model: p.models[0], messages: messages, temperature: temperature, max_tokens: 4000 }) };
     if (ctrl) opts.signal = ctrl.signal;
     return fetch(p.url, opts).then(function (res) {
       clearTimeout(timer);
@@ -647,14 +802,15 @@ function callAI(chat, onAbortReady) {
       if (!res.ok) throw { http: res.status };
       return res.json();
     }).then(function (data) {
-      var text = '';
+      var text = '', finish = '';
       if (data && data.choices && data.choices[0]) {
         var c = data.choices[0];
         text = (c.message && c.message.content) || c.text || '';
+        finish = c.finish_reason || '';
       }
       text = String(text || '').trim();
       if (!text) throw { empty: true };
-      return text;
+      return { text: text, finish: finish };
     }).catch(function (err) {
       clearTimeout(timer);
       if (err && err.name === 'AbortError' && !timedOut) { aborted = true; err.aborted = true; throw err; }
@@ -668,6 +824,55 @@ function lastUserText(chat) {
   for (var i = chat.messages.length - 1; i >= 0; i--)
     if (chat.messages[i].role === 'user') return chat.messages[i].content;
   return '';
+}
+
+/* ---------- Complete code: detect truncation + auto-continue ---------- */
+function looksTruncated(text, finish) {
+  var t = String(text || '');
+  if (finish === 'length') return true;
+  var fences = (t.match(/```/g) || []).length;
+  if (fences % 2 === 1) return true;
+  var tail = t.trim().slice(-160);
+  if (/(TODO|rest of (the )?code|remaining code|code continues|continued below|\.\.\.\s*$)/i.test(tail)) return true;
+  if (fences >= 2 && /[{(,=+\-*/<>]\s*$/.test(t.trim())) return true;
+  return false;
+}
+function userAskedCode(chat) {
+  var t = lastUserText(chat).toLowerCase();
+  return /\b(code|website|web ?site|app|game|script|program|html|css|javascript|python|function|calculator|page|landing|portfolio|todo|chat ?bot)\b/.test(t) ||
+    /\b(banao|bana do|banado|likho|likh do)\b/.test(t);
+}
+function stitchContinuation(partial, next) {
+  var a = String(partial || ''), b = String(next || '').trim();
+  /* Drop a repeated opening fence, but keep the closing fence that completes the block. */
+  if ((a.match(/```/g) || []).length % 2 === 1) b = b.replace(/^```[\w+#-]*\n/, '');
+  var maxOverlap = Math.min(400, a.length, b.length);
+  for (var n = maxOverlap; n >= 24; n--) {
+    if (a.slice(-n) === b.slice(0, n)) return a + b.slice(n);
+  }
+  /* Exact continuation: join directly, only separate after a closing fence. */
+  var sep = /```\s*$/.test(a.trim()) ? '\n' : '';
+  return a + sep + b;
+}
+function completeReply(chat, result, statusRow, onAbortReady, roundsLeft) {
+  var text = result.text;
+  var needsMore = looksTruncated(text, result.finish) ||
+    (userAskedCode(chat) && text.indexOf('```') === -1 && roundsLeft === 3);
+  if (!needsMore || roundsLeft <= 0) return Promise.resolve(text);
+  if (statusRow) {
+    var el = statusRow.querySelector('.msg-content');
+    if (el) el.innerHTML = '<p class="completing-note">Completing code…</p>';
+  }
+  var msgs = buildApiMessages(chat);
+  msgs.push({ role: 'assistant', content: text.slice(-6000) });
+  msgs.push({ role: 'user', content: 'Your previous reply was incomplete or cut off. Continue EXACTLY from where you stopped and finish the complete code. Do not repeat what you already wrote, do not restart, do not use placeholders or TODO. If the code block was left open, continue inside it and close it properly at the end with ```. If you gave no code block, now give the complete code in one fenced block with its file name.' });
+  return callAI(chat, onAbortReady, msgs).then(function (next) {
+    var stitched = stitchContinuation(text, next.text);
+    return completeReply(chat, { text: stitched, finish: next.finish }, statusRow, onAbortReady, roundsLeft - 1);
+  }).catch(function (err) {
+    if (err && (err.aborted || err.name === 'AbortError')) throw err;
+    return text;
+  });
 }
 function requestReply(chat) {
   var instant = creatorAnswer(lastUserText(chat));
@@ -684,7 +889,9 @@ function requestReply(chat) {
   var row = appendRow(typingMsg);
   row.querySelector('.msg-content').innerHTML = '<span class="typing"><span></span><span></span><span></span></span>';
   setGenerating(true);
-  callAI(chat, function (ctrl) { state.abort = ctrl; }).then(function (text) {
+  callAI(chat, function (ctrl) { state.abort = ctrl; }).then(function (result) {
+    return completeReply(chat, result, row, function (ctrl) { state.abort = ctrl; }, 3);
+  }).then(function (text) {
     chat.messages.push(typingMsg); chat.updatedAt = Date.now(); autoTitle(chat);
     typewriter(row, typingMsg, text, function () {
       setGenerating(false); saveDataNow(); renderChatList(); renderMessages();
@@ -738,8 +945,15 @@ function sendMessage(text) {
   saveDataNow(); renderChatList();
   appendRow(msg);
   $('activeChatTitle').textContent = chat.title;
-  var imgPrompt = detectImageRequest(text);
-  if (imgPrompt) { generateImageMessage(chat, imgPrompt); return; }
+  if (detectImageRequest(text)) {
+    var refusal = { id: uid(), role: 'assistant', content: '', ts: Date.now() };
+    chat.messages.push(refusal); chat.updatedAt = Date.now(); saveDataNow();
+    var rrow = appendRow(refusal); setGenerating(true);
+    typewriter(rrow, refusal, imageRefusal(text), function () {
+      setGenerating(false); saveDataNow(); renderChatList(); renderMessages();
+    });
+    return;
+  }
   requestReply(chat);
 }
 function retryLast(chat) {
@@ -764,66 +978,33 @@ function stopGeneration() {
 }
 
 
-/* ---------- Image generation ---------- */
+/* ---------- Image requests (image generation removed) ---------- */
 function detectImageRequest(text) {
   var t = String(text || '').trim();
   var low = t.toLowerCase();
   var patterns = [
-    /^(?:please\s+)?(?:generate|create|make|draw|paint|design)\s+(?:an?\s+|the\s+)?(?:image|picture|photo|drawing|artwork|poster|logo)\s*(?:of|for|showing)?\s*[:\-]?\s*(.+)$/i,
-    /^(?:image|picture|photo|drawing)\s+(?:of|banao|bana|banado|bana\s+do)\s*[:\-]?\s*(.+)$/i,
+    /^(?:please\s+)?(?:generate|create|make|draw|paint|design)\s+(?:an?\s+|the\s+)?(?:image|picture|photo|drawing|artwork|poster|logo)\b/i,
+    /^(?:image|picture|photo|drawing)\s+(?:of|banao|bana|banado|bana\s+do)\b/i,
     /^(.+?)\s+(?:ki|ka|ke)?\s*(?:image|tasveer|photo|picture)\s+(?:banao|bana\s+do|banado|bana)$/i,
-    /^(?:mujhe|mujhy|mere\s+liye|meray\s+liye)\s+(?:ek\s+)?(?:image|tasveer|photo|picture)\s+(?:banao|bana\s+do|banado|bana)\s*[:\-]?\s*(.*)$/i,
-    /^(?:tasveer|image|photo)\s+(?:banao|bana\s+do|banado)\s*[:\-]?\s*(.+)$/i
+    /^(?:mujhe|mujhy|mere\s+liye|meray\s+liye)\s+(?:ek\s+)?(?:image|tasveer|photo|picture)\s+(?:banao|bana\s+do|banado|bana)\b/i,
+    /^(?:tasveer|image|photo)\s+(?:banao|bana\s+do|banado)\b/i
   ];
-  for (var i = 0; i < patterns.length; i++) {
-    var m = t.match(patterns[i]);
-    if (m) {
-      var prompt = String(m[1] || '').trim().replace(/^(of|for)\s+/i, '');
-      if (prompt) return prompt;
-      return t;
-    }
-  }
+  for (var i = 0; i < patterns.length; i++) if (patterns[i].test(t)) return t;
   if (/\b(image|tasveer|picture|photo)\b/.test(low) && /\b(banao|bana|generate|create|draw|make)\b/.test(low)) return t;
   return null;
 }
-function imageURL(prompt) {
-  var seed = Math.floor(Math.random() * 1000000);
-  return 'https://image.pollinations.ai/prompt/' + encodeURIComponent(prompt) +
-    '?width=1024&height=1024&seed=' + seed + '&nologo=true&referrer=muhib-ai';
-}
-function generateImageMessage(chat, prompt) {
-  var msg = { id: uid(), role: 'assistant', ts: Date.now(),
-    content: 'Here is your image: **' + prompt + '**',
-    image: { url: imageURL(prompt), prompt: prompt } };
-  chat.messages.push(msg); chat.updatedAt = Date.now(); autoTitle(chat);
-  saveDataNow(); renderChatList(); appendRow(msg);
-  $('activeChatTitle').textContent = chat.title;
-}
-function bindGenImages(scope) {
-  if (!scope || !scope.querySelectorAll) return;
-  scope.querySelectorAll('.gen-image-card').forEach(function (card) {
-    var img = card.querySelector('.gen-image');
-    var loading = card.querySelector('.gen-image-loading');
-    var note = card.querySelector('.gen-image-note');
-    var retry = card.querySelector('.gen-image-retry');
-    if (!img || img.getAttribute('data-bound')) return;
-    img.setAttribute('data-bound', '1');
-    function ok() { if (loading) loading.classList.add('hidden'); img.classList.add('loaded'); scrollToBottom(); }
-    function fail() {
-      if (loading) loading.textContent = 'Image could not load yet.';
-      if (note) note.classList.remove('hidden');
-      if (retry) retry.classList.remove('hidden');
-    }
-    if (img.complete && img.naturalWidth > 0) ok();
-    else if (img.complete && img.src) { /* may still be loading from cache miss */ }
-    img.addEventListener('load', ok);
-    img.addEventListener('error', fail);
-    setTimeout(function () { if (!img.classList.contains('loaded') && !(img.complete && img.naturalWidth > 0)) fail(); }, 60000);
-  });
+function imageRefusal(text) {
+  if (/[\u0600-\u06FF]/.test(String(text || '')))
+    return 'معذرت، محب اے آئی میں تصویر بنانا دستیاب نہیں ہے۔ میں متن، کوڈ اور آئیڈیاز میں مدد کر سکتا ہوں۔';
+  if (/\b(banao|bana|tasveer|mujhe|mujhy|mere|meray|ki|ka)\b/i.test(String(text || '')))
+    return 'Sorry, Muhib AI mein image banana available nahi hai. Main text, code aur ideas mein madad kar sakta hoon.';
+  return 'Sorry, image generation is not available in Muhib AI. I can help with text, code and ideas instead.';
 }
 
 /* ---------- Live voice call ---------- */
-var callState = { active: false, muted: false, speaker: true, lang: 'en-US', recog: null, busy: false, listening: false };
+var callState = { active: false, muted: false, speaker: true, lang: 'en-US', recog: null,
+  busy: false, listening: false, speaking: false, session: 0, timer: null, startedAt: 0,
+  silenceTimer: null, noSpeechCount: 0, interimLine: null };
 function callStatus(text, mode) {
   var el = $('callStatus'); if (el) el.textContent = text;
   var wave = $('callWave');
@@ -837,61 +1018,175 @@ function callTranscript(who, text) {
   line.className = 'call-line ' + who;
   line.innerHTML = '<strong>' + (who === 'user' ? 'You' : 'Muhib AI') + ':</strong> ' + esc(text);
   box.appendChild(line);
-  while (box.children.length > 6) box.removeChild(box.firstChild);
+  while (box.children.length > 8) box.removeChild(box.firstChild);
+  box.scrollTop = box.scrollHeight;
+  return line;
+}
+function callInterim(text) {
+  var box = $('callTranscript'); if (!box) return;
+  if (!callState.interimLine || !box.contains(callState.interimLine)) {
+    callState.interimLine = document.createElement('div');
+    callState.interimLine.className = 'call-line user interim';
+    box.appendChild(callState.interimLine);
+  }
+  callState.interimLine.innerHTML = '<strong>You:</strong> ' + esc(text);
   box.scrollTop = box.scrollHeight;
 }
+function clearCallInterim() {
+  if (callState.interimLine && callState.interimLine.parentNode)
+    callState.interimLine.parentNode.removeChild(callState.interimLine);
+  callState.interimLine = null;
+}
+function pickVoice(lang) {
+  if (!window.speechSynthesis || !window.speechSynthesis.getVoices) return null;
+  var voices = window.speechSynthesis.getVoices() || [];
+  var prefix = lang.slice(0, 2).toLowerCase();
+  var match = voices.filter(function (v) { return String(v.lang || '').toLowerCase().indexOf(prefix) === 0; });
+  if (!match.length && prefix === 'ur') match = voices.filter(function (v) { return /hindi|urdu/i.test(v.name); });
+  if (!match.length) return null;
+  match.sort(function (a, b) {
+    function score(v) { return (/google/i.test(v.name) ? 2 : 0) + (/natural|neural/i.test(v.name) ? 1 : 0); }
+    return score(b) - score(a);
+  });
+  return match[0];
+}
+if (window.speechSynthesis && window.speechSynthesis.addEventListener) {
+  try { window.speechSynthesis.addEventListener('voiceschanged', function () {}); } catch (e) {}
+}
 function callSpeak(text, done) {
-  if (!callState.speaker || !window.speechSynthesis) { if (done) done(); return; }
+  var finished = false;
+  function finish() {
+    if (finished) return; finished = true;
+    callState.speaking = false;
+    if (done) done();
+  }
+  if (!callState.active) { finish(); return; }
+  if (!callState.speaker || !window.speechSynthesis) { finish(); return; }
+  stopRecognition();
   window.speechSynthesis.cancel();
-  var clean = String(text).replace(/```[\s\S]*?```/g, ' code block ').replace(/[#>*`_|\[\]()]/g, ' ').replace(/\s+/g, ' ').slice(0, 900);
+  var clean = String(text).replace(/```[\s\S]*?```/g, ' code block ').replace(/[#>*`_|\[\]()]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 900);
+  if (!clean) { finish(); return; }
   var u = new SpeechSynthesisUtterance(clean);
   u.lang = /[\u0600-\u06FF]/.test(clean) || callState.lang === 'ur-PK' ? 'ur-PK' : 'en-US';
+  var voice = pickVoice(u.lang);
+  if (voice) u.voice = voice;
   u.rate = 1.02;
-  u.onend = function () { if (done) done(); };
-  u.onerror = function () { if (done) done(); };
+  u.onend = finish;
+  u.onerror = finish;
+  callState.speaking = true;
   callStatus('Speaking…', 'speaking');
   window.speechSynthesis.speak(u);
+  /* Some browsers never fire onend — never let the call get stuck. */
+  var guardMs = Math.min(30000, 2500 + clean.length * 90);
+  setTimeout(function () {
+    if (!finished && window.speechSynthesis && !window.speechSynthesis.speaking) finish();
+  }, guardMs);
+  setTimeout(finish, guardMs + 8000);
+}
+function stopRecognition() {
+  clearTimeout(callState.silenceTimer);
+  if (callState.recog) {
+    var r = callState.recog; callState.recog = null;
+    r.onresult = null; r.onerror = null; r.onend = null;
+    try { r.abort(); } catch (e) {}
+  }
+  callState.listening = false;
+}
+function showCallFallback(message) {
+  callStatus(message, '');
+  $('callRetryBtn').classList.remove('hidden');
+  $('callTypeForm').classList.remove('hidden');
+}
+function hideCallFallback() {
+  $('callRetryBtn').classList.add('hidden');
+  $('callTypeForm').classList.add('hidden');
 }
 function callListen() {
-  if (!callState.active || callState.muted || callState.busy) return;
+  if (!callState.active || callState.muted || callState.busy || callState.speaking) return;
   var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) return;
-  try { if (callState.recog) callState.recog.abort(); } catch (e) {}
+  if (!SR) {
+    showCallFallback('Voice listening is not supported in this browser. Type below to talk.');
+    return;
+  }
+  stopRecognition();
+  var session = callState.session;
   var recog = new SR();
   callState.recog = recog;
   recog.lang = callState.lang;
   recog.interimResults = true;
   recog.continuous = false;
-  var finalText = '';
+  recog.maxAlternatives = 1;
+  var finalText = '', submitted = false;
+  function submit() {
+    if (submitted) return;
+    var text = finalText.trim();
+    if (!text) return;
+    submitted = true;
+    clearTimeout(callState.silenceTimer);
+    clearCallInterim();
+    stopRecognition();
+    if (callState.active && session === callState.session) callHandleUser(text);
+  }
   recog.onresult = function (ev) {
+    if (session !== callState.session) return;
+    callState.noSpeechCount = 0;
     var interim = '';
     for (var i = ev.resultIndex; i < ev.results.length; i++) {
-      if (ev.results[i].isFinal) finalText += ev.results[i][0].transcript;
+      if (ev.results[i].isFinal) finalText += ev.results[i][0].transcript + ' ';
       else interim += ev.results[i][0].transcript;
     }
-    if (interim) callStatus('Listening… ' + interim.slice(0, 60), 'listening');
+    var shown = (finalText + interim).trim();
+    if (shown) { callInterim(shown); callStatus('Listening…', 'listening'); }
+    clearTimeout(callState.silenceTimer);
+    if (finalText.trim()) {
+      /* Silence detection: send the utterance after a short pause. */
+      callState.silenceTimer = setTimeout(submit, interim ? 1600 : 1100);
+    }
   };
   recog.onerror = function (ev) {
+    if (session !== callState.session) return;
     callState.listening = false;
-    if (!callState.active) return;
-    if (ev && (ev.error === 'not-allowed' || ev.error === 'service-not-allowed')) {
-      callStatus('Microphone permission is needed for the call. Please allow it and tap Call again.', '');
-      callTranscript('ai', 'Microphone permission is needed for the call. Please allow microphone access in your browser.');
+    if (!callState.active || submitted) return;
+    var err = ev && ev.error;
+    if (err === 'not-allowed' || err === 'service-not-allowed') {
+      callTranscript('ai', 'Microphone permission is needed. Tap Retry microphone and choose Allow. If it still fails, open browser site settings and allow the microphone for this site.');
+      showCallFallback('Microphone blocked. Allow microphone permission, then tap Retry.');
       return;
     }
-    if (!callState.busy && !callState.muted) setTimeout(callListen, 600);
+    if (err === 'audio-capture') {
+      showCallFallback('No microphone was found on this device. Type below to talk.');
+      return;
+    }
+    if (err === 'network') {
+      showCallFallback('Voice listening needs internet and could not connect. Tap Retry or type below.');
+      return;
+    }
+    if (err === 'no-speech') {
+      callState.noSpeechCount++;
+      if (callState.noSpeechCount >= 4) {
+        callStatus('I cannot hear you. Speak a little louder, or type below.', 'listening');
+        $('callTypeForm').classList.remove('hidden');
+      }
+    }
+    if (!callState.busy && !callState.muted && !callState.speaking)
+      setTimeout(function () { if (session === callState.session) callListen(); }, 500);
   };
   recog.onend = function () {
+    if (session !== callState.session) return;
     callState.listening = false;
-    if (!callState.active || callState.busy) return;
-    var text = finalText.trim();
-    if (text) callHandleUser(text);
-    else if (!callState.muted) setTimeout(callListen, 350);
+    if (!callState.active || submitted || callState.busy || callState.speaking) return;
+    if (finalText.trim()) { submit(); return; }
+    if (!callState.muted)
+      setTimeout(function () { if (session === callState.session) callListen(); }, 350);
   };
   try {
-    recog.start(); callState.listening = true;
+    recog.start();
+    callState.listening = true;
+    hideCallFallback();
     callStatus('Listening… speak now', 'listening');
-  } catch (e) { setTimeout(callListen, 800); }
+  } catch (e) {
+    setTimeout(function () { if (session === callState.session) callListen(); }, 800);
+  }
 }
 function callHandleUser(text) {
   var chat = activeChat() || createChat(false);
@@ -901,20 +1196,15 @@ function callHandleUser(text) {
   saveDataNow(); renderChatList(); appendRow(userMsg);
   var instant = creatorAnswer(text);
   if (instant) { callReply(chat, instant); return; }
-  var imgPrompt = detectImageRequest(text);
-  if (imgPrompt) {
-    callReply(chat, 'Okay, I am creating that image in the chat for you.');
-    generateImageMessage(chat, imgPrompt);
-    return;
-  }
+  if (detectImageRequest(text)) { callReply(chat, imageRefusal(text)); return; }
   callState.busy = true;
   callStatus('Thinking…', 'thinking');
-  callAI(chat, function (ctrl) { state.abort = ctrl; }).then(function (reply) {
+  callAI(chat, function (ctrl) { state.abort = ctrl; }).then(function (result) {
     callState.busy = false;
-    callReply(chat, reply);
+    if (callState.active) callReply(chat, result.text);
   }).catch(function () {
     callState.busy = false;
-    callReply(chat, 'Sorry, I could not reply just now. Please say that again.');
+    if (callState.active) callReply(chat, 'Sorry, I could not reply just now. Please say that again.');
   });
 }
 function callReply(chat, reply) {
@@ -923,29 +1213,69 @@ function callReply(chat, reply) {
   saveDataNow(); renderChatList(); appendRow(msg);
   callTranscript('ai', reply.replace(/[#>*`]/g, '').slice(0, 300));
   callSpeak(reply, function () {
-    if (callState.active && !callState.muted) callListen();
-    else if (callState.active) callStatus('Muted — tap Mute to speak again', '');
+    if (!callState.active) return;
+    if (!callState.muted) callListen();
+    else callStatus('Muted — tap Unmute to speak again', '');
   });
+}
+function startCallTimer() {
+  callState.startedAt = Date.now();
+  var el = $('callTimer');
+  function tick() {
+    if (!callState.active) return;
+    var sec = Math.floor((Date.now() - callState.startedAt) / 1000);
+    var mm = String(Math.floor(sec / 60)).padStart(2, '0');
+    var ss = String(sec % 60).padStart(2, '0');
+    if (el) el.textContent = mm + ':' + ss;
+  }
+  tick();
+  clearInterval(callState.timer);
+  callState.timer = setInterval(tick, 1000);
+}
+function beginCallConversation() {
+  var greet = callState.lang === 'ur-PK'
+    ? 'Assalamualaikum! Main Muhib AI hoon. Aap boliye, main sun raha hoon.'
+    : 'Hello! I am Muhib AI. Go ahead, I am listening.';
+  callTranscript('ai', greet);
+  callSpeak(greet, function () { if (callState.active && !callState.muted) callListen(); });
+  if (!window.speechSynthesis || !callState.speaker) callListen();
 }
 function startCall() {
   var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   $('callOverlay').classList.remove('hidden');
   $('callTranscript').innerHTML = '';
-  callState.active = true; callState.muted = false; callState.speaker = true; callState.busy = false;
+  callState.session++;
+  callState.active = true; callState.muted = false; callState.speaker = true;
+  callState.busy = false; callState.speaking = false; callState.noSpeechCount = 0;
+  hideCallFallback();
   updateCallButtons();
+  startCallTimer();
   if (!SR) {
     callStatus('Voice call is not supported in this browser.', '');
-    callTranscript('ai', 'Voice call needs a browser with speech recognition, like Chrome on Android. You can still type your message in the chat.');
+    callTranscript('ai', 'Voice call needs a browser with speech recognition, like Chrome on Android. You can type below to talk instead.');
+    $('callTypeForm').classList.remove('hidden');
     return;
   }
-  var greet = callState.lang === 'ur-PK' ? 'Assalamualaikum! Main Muhib AI hoon. Aap boliye, main sun raha hoon.' : 'Hello! I am Muhib AI. Go ahead, I am listening.';
-  callTranscript('ai', greet);
-  callSpeak(greet, function () { if (callState.active) callListen(); });
-  if (!window.speechSynthesis) callListen();
+  callStatus('Connecting… allow microphone if asked', 'thinking');
+  var session = callState.session;
+  function proceed() { if (callState.active && session === callState.session) beginCallConversation(); }
+  if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+    navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+      stream.getTracks().forEach(function (t) { t.stop(); });
+      proceed();
+    }).catch(function () {
+      if (!callState.active || session !== callState.session) return;
+      callTranscript('ai', 'Microphone permission was not allowed. Tap Retry microphone and choose Allow, or type below to talk.');
+      showCallFallback('Microphone permission needed. Tap Allow when asked.');
+    });
+  } else proceed();
 }
 function endCall() {
-  callState.active = false; callState.busy = false; callState.listening = false;
-  try { if (callState.recog) callState.recog.abort(); } catch (e) {}
+  callState.active = false; callState.busy = false; callState.speaking = false;
+  callState.session++;
+  clearInterval(callState.timer);
+  clearCallInterim();
+  stopRecognition();
   if (window.speechSynthesis) window.speechSynthesis.cancel();
   $('callOverlay').classList.add('hidden');
   toast('Call ended.');
@@ -962,7 +1292,7 @@ function updateCallButtons() {
 function chatToMarkdown(chat) {
   var out = '# ' + chat.title + '\n\nExported from Muhib AI · ' + new Date().toLocaleString() + '\n';
   chat.messages.forEach(function (m) {
-    out += '\n## ' + (m.role === 'user' ? 'You' : 'Muhib AI') + ' — ' + new Date(m.ts).toLocaleString() + '\n\n' + m.content + (m.image && m.image.url ? '\n\n![Generated image](' + m.image.url + ')' : '') + '\n';
+    out += '\n## ' + (m.role === 'user' ? 'You' : 'Muhib AI') + ' — ' + new Date(m.ts).toLocaleString() + '\n\n' + m.content + (m.image ? '\n\n[Image generation has been removed from Muhib AI]' : '') + '\n';
   });
   return out;
 }
@@ -1092,23 +1422,41 @@ function bindEvents() {
   $('callMuteBtn').addEventListener('click', function () {
     callState.muted = !callState.muted; updateCallButtons();
     if (callState.muted) {
-      try { if (callState.recog) callState.recog.abort(); } catch (e) {}
+      stopRecognition(); clearCallInterim();
       callStatus('Muted — tap Unmute to speak', '');
-    } else if (callState.active && !callState.busy) callListen();
+    } else if (callState.active && !callState.busy && !callState.speaking) callListen();
+  });
+  $('callRetryBtn').addEventListener('click', function () {
+    hideCallFallback();
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      callStatus('Connecting… allow microphone if asked', 'thinking');
+      navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+        stream.getTracks().forEach(function (t) { t.stop(); });
+        if (callState.active) callListen();
+      }).catch(function () {
+        showCallFallback('Microphone still blocked. Allow it in browser site settings, then tap Retry.');
+      });
+    } else if (callState.active) callListen();
+  });
+  $('callTypeForm').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var text = $('callTypeInput').value.trim();
+    if (!text || callState.busy) return;
+    $('callTypeInput').value = '';
+    stopRecognition();
+    callHandleUser(text);
   });
   $('callSpeakerBtn').addEventListener('click', function () {
     callState.speaker = !callState.speaker; updateCallButtons();
-    if (!callState.speaker && window.speechSynthesis) window.speechSynthesis.cancel();
+    if (!callState.speaker && window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+      callState.speaking = false;
+      if (callState.active && !callState.muted && !callState.busy) callListen();
+    }
     toast(callState.speaker ? 'Speaker on.' : 'Speaker off — replies will show as text.');
   });
-  $('callLangEn').addEventListener('click', function () { callState.lang = 'en-US'; updateCallButtons(); if (callState.active && !callState.busy && !callState.muted) callListen(); });
-  $('callLangUr').addEventListener('click', function () { callState.lang = 'ur-PK'; updateCallButtons(); if (callState.active && !callState.busy && !callState.muted) callListen(); });
-  $('imageBtn').addEventListener('click', function () {
-    var text = $('composer').value.trim();
-    if (text) { $('composer').value = ''; autoGrow(); updateCharCount(); sendMessage('Create an image of ' + text); return; }
-    openGeneric({ title: 'Create Image', text: 'Describe the image you want:', input: '', confirmText: 'Create Image',
-      onConfirm: function (val) { if (val && val.trim()) sendMessage('Create an image of ' + val.trim()); } });
-  });
+  $('callLangEn').addEventListener('click', function () { callState.lang = 'en-US'; updateCallButtons(); stopRecognition(); if (callState.active && !callState.busy && !callState.muted && !callState.speaking) callListen(); });
+  $('callLangUr').addEventListener('click', function () { callState.lang = 'ur-PK'; updateCallButtons(); stopRecognition(); if (callState.active && !callState.busy && !callState.muted && !callState.speaking) callListen(); });
   $('stopBtn').addEventListener('click', stopGeneration);
   /* Enter makes a new line. Message sends only with the Send button. */
   $('composer').addEventListener('input', function () { autoGrow(); updateCharCount(); });
@@ -1133,6 +1481,7 @@ function bindEvents() {
 
   /* Message actions (delegated) */
   $('messages').addEventListener('click', function (ev) {
+    if (handleArtifactClick(ev)) return;
     var codeBtn = ev.target.closest ? ev.target.closest('.code-copy,.code-download,.code-wrap-btn') : null;
     if (codeBtn) {
       var block = codeBtn.closest('.code-block');
@@ -1141,26 +1490,12 @@ function bindEvents() {
       if (codeBtn.classList.contains('code-copy')) copyText(codeText, 'Code copied!');
       else if (codeBtn.classList.contains('code-wrap-btn')) block.classList.toggle('wrap');
       else {
+        var card2 = codeBtn.closest('.artifact-card');
+        var cur2 = card2 ? activeArtifact(card2) : null;
         var lang = block ? block.getAttribute('data-lang') : 'code';
-        downloadFile('muhib-ai-code.' + (CODE_EXT[lang] || 'txt'), codeText, 'text/plain;charset=utf-8');
+        downloadFile(cur2 && cur2.art ? cur2.art.filename : 'muhib-ai-code.' + (CODE_EXT[lang] || 'txt'), codeText, 'text/plain;charset=utf-8');
         toast('Code file downloaded.');
       }
-      return;
-    }
-    var imgDl = ev.target.closest ? ev.target.closest('[data-img-download]') : null;
-    if (imgDl) {
-      var url = imgDl.getAttribute('data-img-download');
-      fetch(url).then(function (r) { return r.blob(); }).then(function (blob) {
-        var a = document.createElement('a');
-        a.href = URL.createObjectURL(blob); a.download = 'muhib-ai-image.jpg';
-        document.body.appendChild(a); a.click(); document.body.removeChild(a);
-        setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000);
-      }).catch(function () { window.open(url, '_blank', 'noopener'); });
-      return;
-    }
-    var imgRetry = ev.target.closest ? ev.target.closest('[data-img-retry]') : null;
-    if (imgRetry) {
-      var chat2 = activeChat(); if (chat2) generateImageMessage(chat2, imgRetry.getAttribute('data-img-retry') || 'beautiful art');
       return;
     }
     var btn = ev.target.closest ? ev.target.closest('[data-msg-action]') : null;
@@ -1191,6 +1526,22 @@ function bindEvents() {
     b.addEventListener('click', function () { $(b.getAttribute('data-close')).classList.add('hidden'); });
   });
   $('settingsModal').addEventListener('click', function (ev) { if (ev.target === this) this.classList.add('hidden'); });
+  $('artifactClose').addEventListener('click', function () { $('artifactModal').classList.add('hidden'); });
+  $('artifactModal').addEventListener('click', function (ev) {
+    if (ev.target === this) { this.classList.add('hidden'); return; }
+    if (handleArtifactClick(ev)) return;
+    var codeBtn = ev.target.closest ? ev.target.closest('.code-copy,.code-download,.code-wrap-btn') : null;
+    if (codeBtn) {
+      var block = codeBtn.closest('.code-block');
+      var pre = block ? block.querySelector('.code-pre') : null;
+      var codeText = pre ? pre.textContent : '';
+      var card = codeBtn.closest('.artifact-card');
+      var cur = card ? activeArtifact(card) : null;
+      if (codeBtn.classList.contains('code-copy')) copyText(codeText, 'Code copied!');
+      else if (codeBtn.classList.contains('code-wrap-btn')) block.classList.toggle('wrap');
+      else downloadFile(cur && cur.art ? cur.art.filename : 'code.txt', codeText, 'text/plain;charset=utf-8');
+    }
+  });
   function settingChanged() {
     state.data.settings.provider = $('providerSelect').value;
     renderProviderOptions();
@@ -1252,6 +1603,11 @@ window.MuhibAI = {
   flushSave: saveDataNow,
   getState: function () { return state; },
   detectImageRequest: detectImageRequest,
+  imageRefusal: imageRefusal,
+  extractArtifacts: extractArtifacts,
+  looksTruncated: looksTruncated,
+  stitchContinuation: stitchContinuation,
+  previewDocument: previewDocument,
   highlightCode: highlightCode,
   callState: callState,
   startCall: startCall,

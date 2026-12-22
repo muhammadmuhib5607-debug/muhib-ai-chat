@@ -229,14 +229,6 @@ input[type="range"]{width:100%;accent-color:var(--accent);height:34px}
 .code-block.wrap .code-pre{white-space:pre-wrap;word-break:break-word}
 .tok-kw{color:#c4b5fd;font-weight:700}.tok-str{color:#86efac}.tok-com{color:#8b85b8;font-style:italic}.tok-num{color:#fca5a5}
 
-/* Generated images */
-.gen-image-card{margin-top:12px;background:var(--surface2);border:2px solid var(--border);border-radius:20px;padding:10px;max-width:520px}
-.gen-image{width:100%;border-radius:14px;display:none}
-.gen-image.loaded{display:block}
-.gen-image-loading{padding:44px 12px;text-align:center;color:var(--muted);font-weight:700;animation:pulse 1.2s infinite}
-.gen-image-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
-.gen-image-note{font-size:13px;color:var(--muted);margin-top:8px}
-.gen-image-retry{margin-top:8px}
 
 /* Live call */
 .call-overlay{position:fixed;inset:0;z-index:150;background:rgba(30,20,60,.55);display:flex;align-items:center;justify-content:center;padding:16px}
@@ -271,3 +263,32 @@ input[type="range"]{width:100%;accent-color:var(--accent);height:34px}
   .send-btn{min-width:92px;padding:12px 14px}
   .call-ctrl{width:68px;height:68px}.call-end{width:78px;height:78px}
 }
+
+/* Code file artifact card + preview (Claude-style) */
+.artifact-card{margin:12px 0;background:var(--surface2);border:2px solid var(--border);border-radius:20px;padding:10px;max-width:100%}
+.artifact-tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.artifact-tab{border:2px solid var(--border);background:var(--surface);color:var(--muted);border-radius:999px;padding:7px 14px;font-size:13px;font-weight:800;font-family:Consolas,Menlo,monospace}
+.artifact-tab.active{background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;border-color:transparent}
+.artifact-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.artifact-file-icon{width:44px;height:44px;min-width:44px;border-radius:15px;display:flex;align-items:center;justify-content:center;color:#fff;background:linear-gradient(135deg,var(--accent),var(--accent2));box-shadow:var(--clay-shadow-sm)}
+.artifact-file-icon .ic{width:23px;height:23px}
+.artifact-file-meta{display:flex;flex-direction:column;min-width:0;flex:1}
+.artifact-file-meta strong{font-family:Consolas,Menlo,monospace;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.artifact-file-meta small{color:var(--muted);font-size:12px}
+.artifact-actions{display:flex;gap:6px;flex-wrap:wrap}
+.artifact-preview{margin-top:10px}
+.artifact-frame{width:100%;height:440px;border:2px solid var(--border);border-radius:16px;background:#fff}
+.artifact-code{margin-top:2px}
+.artifact-code .code-block{margin:10px 0 0}
+.artifact-modal{max-width:920px}
+.artifact-modal .artifact-frame{height:62dvh}
+.completing-note{color:var(--muted);font-weight:700;animation:pulse 1.1s infinite}
+.removed-note{color:var(--muted);font-size:13.5px;font-style:italic;margin-top:8px}
+
+/* Call timer / fallback */
+.call-timer{font-weight:800;color:var(--accent);font-variant-numeric:tabular-nums;margin-top:2px}
+.call-line.interim{opacity:.65;font-style:italic}
+#callRetryBtn{margin-top:14px}
+.call-type-form{display:flex;gap:8px;margin-top:14px}
+.call-type-form .clay-input{flex:1;min-width:0}
+@media (max-width:520px){.artifact-frame{height:360px}.artifact-actions .btn{padding:7px 10px;font-size:12px}}
