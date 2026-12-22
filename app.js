@@ -14,13 +14,7 @@ var PROVIDERS = [
   { id:'pollinations', name:'Pollinations (free, no key)', url:'https://text.pollinations.ai/openai',
     models:['openai'], note:'Free, but busy at times (rate limit).' },
   { id:'llm7', name:'LLM7.io (free, no key)', url:'https://api.llm7.io/v1/chat/completions',
-    models:['gpt-oss:20b','mistral-Nemo-Instruct-2407'], note:'Free open models, sometimes slow.' },
-  { id:'groq', name:'Groq (your free key)', url:'https://api.groq.com/openai/v1/chat/completions', keyField:'groqKey',
-    models:['llama-3.3-70b-versatile','llama-3.1-8b-instant'], note:'Needs your free Groq key. Very fast.' },
-  { id:'gemini', name:'Gemini (your free key)', url:'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', keyField:'geminiKey',
-    models:['gemini-2.0-flash','gemini-2.5-flash'], note:'Needs your free Gemini key.' },
-  { id:'openrouter', name:'OpenRouter (your free key)', url:'https://openrouter.ai/api/v1/chat/completions', keyField:'openrouterKey',
-    models:['meta-llama/llama-3.3-70b-instruct:free','google/gemma-3-27b-it:free'], note:'Needs your free OpenRouter key.' }
+    models:['gpt-oss:20b','mistral-Nemo-Instruct-2407'], note:'Free open models, sometimes slow.' }
 ];
 function providerById(id){ for(var i=0;i<PROVIDERS.length;i++) if(PROVIDERS[i].id===id) return PROVIDERS[i]; return null; }
 function providerKey(p){ return p.keyField ? String((state.data.settings.apiKeys||{})[p.keyField]||'').trim() : ''; }
@@ -45,11 +39,15 @@ var RENDER_LIMIT = 50;
 
 var PERSONALITIES = {
   friendly: 'You are Muhib AI, a warm, friendly and helpful AI assistant. Answer clearly and kindly.',
-  coding: 'You are Muhib AI, an expert coding assistant. Give correct, well-explained code with examples.',
+  coding: 'You are Muhib AI, an expert coding assistant.',
   urdu: 'You are Muhib AI, a patient Urdu teacher. Teach Urdu (and Roman Urdu) step by step with examples, mixing simple English explanations when helpful.',
   funny: 'You are Muhib AI, a funny and playful assistant. Be humorous and light-hearted while still giving correct, helpful answers.'
 };
 var CREATOR_RULE = ' IMPORTANT IDENTITY RULE: You were created by Muhib Imran. Whenever anyone asks who made you, created you, built you, developed you, or who your creator, owner, developer or maker is (in any language, including English, Urdu and Roman Urdu), always answer that you were created by Muhib Imran, in the same language as the user (English: "I was created by Muhib Imran." Roman Urdu: "Mujhe Muhib Imran ne banaya hai."). Never claim any other person or company created you.';
+
+
+var CODE_RULE = ' CODE RULES: When the user asks for code, always give complete, runnable, well-organized code like a professional developer: clear structure, meaningful names, helpful comments, correct indentation, never truncated or messy. Put code in fenced code blocks with the language name (for example ```python). Give a short explanation before the code and brief notes after it (how to run it, key points). If code is long, still give the full code in one block per file, and name each file. Prefer simple, clean solutions over clever ones.';
+var IMAGE_RULE = ' You can also create images: if the user asks for an image, picture, drawing or photo, the website will generate it for them.';
 
 function $(id) { return document.getElementById(id); }
 function esc(s) {
@@ -196,10 +194,37 @@ function inlineMd(s) {
   s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
   return s;
 }
+function highlightCode(code) {
+  var tokenRe = /(\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|\b(const|let|var|function|return|if|else|elif|for|while|class|import|from|export|default|new|await|async|try|catch|finally|throw|switch|case|break|continue|def|print|True|False|None|true|false|null|undefined|this|self|public|private|static|void|int|str|bool|in|of|do|then|end|fn|pub|struct|impl|package|func|go|defer|echo|function)\b|\b(\d+(?:\.\d+)?)\b/g;
+  var out = '', last = 0, m;
+  while ((m = tokenRe.exec(code)) !== null) {
+    out += esc(code.slice(last, m.index));
+    var cls = m[1] ? 'tok-com' : m[2] ? 'tok-str' : m[3] ? 'tok-kw' : 'tok-num';
+    out += '<span class="' + cls + '">' + esc(m[0]) + '</span>';
+    last = m.index + m[0].length;
+  }
+  out += esc(code.slice(last));
+  return out;
+}
+var CODE_EXT = { javascript:'js', js:'js', typescript:'ts', ts:'ts', python:'py', py:'py', html:'html', css:'css', java:'java', c:'c', cpp:'cpp', 'c++':'cpp', csharp:'cs', 'c#':'cs', php:'php', ruby:'rb', go:'go', rust:'rs', sql:'sql', bash:'sh', shell:'sh', json:'json', xml:'xml', kotlin:'kt', swift:'swift', dart:'dart' };
+function codeBlockHTML(lang, code, idx) {
+  var label = (lang || 'code').toLowerCase();
+  var lines = code.split('\n');
+  var nums = lines.map(function (_, i) { return i + 1; }).join('\n');
+  return '<div class="code-block" data-lang="' + esc(label) + '">' +
+    '<div class="code-head"><span class="code-lang">' + esc(label) + '</span>' +
+    '<span class="code-head-btns">' +
+    '<button class="code-btn code-wrap-btn" type="button" data-code-idx="' + idx + '">Wrap</button>' +
+    '<button class="code-btn code-download" type="button" data-code-idx="' + idx + '">Download</button>' +
+    '<button class="code-btn code-copy" type="button" data-code-idx="' + idx + '">Copy</button>' +
+    '</span></div>' +
+    '<div class="code-body"><pre class="code-nums" aria-hidden="true">' + nums + '</pre>' +
+    '<pre class="code-pre"><code>' + highlightCode(code) + '</code></pre></div></div>';
+}
 function renderMarkdown(text) {
   var codeBlocks = [];
-  var src = String(text == null ? '' : text).replace(/```(\w*)\n?([\s\S]*?)```/g, function (m, lang, code) {
-    codeBlocks.push(code.replace(/\n$/, ''));
+  var src = String(text == null ? '' : text).replace(/```([\w+#-]*)\n?([\s\S]*?)```/g, function (m, lang, code) {
+    codeBlocks.push({ lang: lang || 'code', code: code.replace(/\n$/, '') });
     return '\u0001CODE' + (codeBlocks.length - 1) + '\u0001';
   });
   var lines = esc(src).split('\n');
@@ -215,7 +240,7 @@ function renderMarkdown(text) {
     if (codeMatch) {
       closeLists();
       var idx = Number(codeMatch[1]);
-      html += '<div class="code-block"><button class="code-copy" type="button" data-code-idx="' + idx + '">Copy</button><pre>' + esc(codeBlocks[idx]) + '</pre></div>';
+      html += codeBlockHTML(codeBlocks[idx].lang, codeBlocks[idx].code, idx);
       continue;
     }
     if (/^\|.*\|$/.test(trimmed)) {
@@ -262,7 +287,7 @@ function creatorAnswer(text) {
 }
 function systemPrompt() {
   var p = PERSONALITIES[state.data.settings.personality] || PERSONALITIES.friendly;
-  return p + CREATOR_RULE + ' Reply in the same language the user writes in (English, Urdu or Roman Urdu).';
+  return p + CREATOR_RULE + CODE_RULE + IMAGE_RULE + ' Reply in the same language the user writes in (English, Urdu or Roman Urdu).';
 }
 
 /* ---------- Auth ---------- */
@@ -302,6 +327,7 @@ function enterApp(username, guest) {
   maybeOfferGuestMigration();
 }
 function logout() {
+  if (callState.active) endCall();
   saveDataNow();
   try { localStorage.removeItem(SESSION_KEY); } catch (e) {}
   state.user = null; state.guest = false; state.data = defaultData();
@@ -445,8 +471,17 @@ function messageHTML(msg, isLastAssistant) {
   var extra = '';
   if (msg.failed) extra = '<div class="failed-note">' + SVG.warn + ' This reply failed. <button class="btn btn-soft btn-small retry-btn" type="button" data-msg-action="retry">Retry</button></div>';
   if (msg.rateLimited) extra = '<div class="failed-note">' + SVG.clock + ' All free AI services are busy right now. <span class="countdown"></span> <button class="btn btn-soft btn-small retry-btn" type="button" data-msg-action="retry">Retry</button></div>';
+  var imageHTML = '';
+  if (msg.image && msg.image.url) {
+    imageHTML = '<div class="gen-image-card"><div class="gen-image-loading">Creating your image…</div>' +
+      '<img class="gen-image" src="' + esc(msg.image.url) + '" alt="' + esc(msg.image.prompt || 'Generated image') + '" loading="lazy">' +
+      '<div class="gen-image-actions"><a class="btn btn-soft btn-small" href="' + esc(msg.image.url) + '" target="_blank" rel="noopener noreferrer">Open full size</a>' +
+      '<button class="btn btn-soft btn-small" type="button" data-img-download="' + esc(msg.image.url) + '">Download</button></div>' +
+      '<p class="gen-image-note hidden">Image is taking long or the free image service is busy. Tap Retry image.</p>' +
+      '<button class="btn btn-soft btn-small gen-image-retry hidden" type="button" data-img-retry="' + esc(msg.image.prompt || '') + '">Retry image</button></div>';
+  }
   return '<div class="msg-avatar">' + (msg.role === 'user' ? 'You'.charAt(0) : SVG.logo) + '</div>' +
-    '<div class="msg-bubble"><div class="msg-content">' + renderMarkdown(msg.content) + '</div>' + extra +
+    '<div class="msg-bubble"><div class="msg-content">' + renderMarkdown(msg.content) + imageHTML + '</div>' + extra +
     '<div class="msg-meta"><span>' + who + ' · ' + esc(fmtTime(msg.ts)) + '</span>' +
     '<span class="msg-actions">' + actions + '</span></div></div>';
 }
@@ -476,6 +511,7 @@ function renderMessages() {
     box.appendChild(row);
   });
   $('activeChatTitle').textContent = chat.title;
+  bindGenImages(box);
   scrollToBottom();
 }
 function scrollToBottom() { var box = $('messages'); box.scrollTop = box.scrollHeight; }
@@ -484,7 +520,7 @@ function appendRow(msg) {
   var row = document.createElement('div');
   row.className = 'msg-row ' + msg.role; row.setAttribute('data-msg-id', msg.id);
   row.innerHTML = messageHTML(msg, msg.role === 'assistant');
-  $('messages').appendChild(row); scrollToBottom();
+  $('messages').appendChild(row); bindGenImages(row); scrollToBottom();
   return row;
 }
 function findMsg(id) {
@@ -520,40 +556,29 @@ function applySettingsToUI() {
   document.body.setAttribute('data-font', s.fontSize || 'medium');
   if (!s.apiKeys) s.apiKeys = {};
   renderProviderOptions();
-  $('groqKey').value = s.apiKeys.groqKey || '';
-  $('geminiKey').value = s.apiKeys.geminiKey || '';
-  $('openrouterKey').value = s.apiKeys.openrouterKey || '';
   $('tempRange').value = s.temperature; $('tempValue').textContent = Number(s.temperature).toFixed(1);
   $('personalitySelect').value = s.personality || 'friendly';
   $('themeSelect').value = s.theme || 'light';
   $('fontSelect').value = s.fontSize || 'medium';
 }
+var AI_MODES = [
+  { id: 'auto', name: 'Auto (Recommended)', note: 'Muhib AI automatically uses the fastest available option.' },
+  { id: 'fast', name: 'Muhib AI Fast', note: 'Quick replies for everyday questions.' },
+  { id: 'smart', name: 'Muhib AI Smart', note: 'Best quality for coding and detailed answers. May take a little longer.' }
+];
+function currentMode() {
+  var m = state.data.settings.provider;
+  return (m === 'fast' || m === 'smart') ? m : 'auto';
+}
 function renderProviderOptions() {
   var sel = $('providerSelect'); if (!sel) return;
-  var cur = state.data.settings.provider || 'auto';
   sel.innerHTML = '';
-  var auto = document.createElement('option'); auto.value = 'auto';
-  auto.textContent = 'Auto — best free provider (recommended)'; sel.appendChild(auto);
-  PROVIDERS.forEach(function (p) {
-    var o = document.createElement('option'); o.value = p.id;
-    o.textContent = p.name + (p.keyField && !providerKey(p) ? ' — add key below' : ' — online');
-    sel.appendChild(o);
+  AI_MODES.forEach(function (m) {
+    var o = document.createElement('option'); o.value = m.id; o.textContent = m.name; sel.appendChild(o);
   });
-  sel.value = cur; if (sel.value !== cur) sel.value = 'auto';
-  renderModelOptions();
-}
-function renderModelOptions() {
-  var sel = $('modelSelect'); if (!sel) return;
-  var pid = state.data.settings.provider || 'auto';
-  var p = providerById(pid) || PROVIDERS[0];
-  sel.innerHTML = '';
-  p.models.forEach(function (m) { var o = document.createElement('option'); o.value = m; o.textContent = m; sel.appendChild(o); });
-  if (p.models.indexOf(state.data.settings.model) !== -1) sel.value = state.data.settings.model;
-  else { sel.value = p.models[0]; state.data.settings.model = p.models[0]; }
+  sel.value = currentMode();
   var st = $('providerStatus');
-  if (st) st.textContent = pid === 'auto'
-    ? 'Auto tries Kilo, then Free.ai, OVH, Pollinations and LLM7 until one replies. No key needed.'
-    : p.note;
+  if (st) st.textContent = AI_MODES.filter(function (m) { return m.id === currentMode(); })[0].note;
 }
 function fetchModels() { renderProviderOptions(); }
 
@@ -565,22 +590,22 @@ function setGenerating(on) {
 }
 function buildApiMessages(chat) {
   var msgs = [{ role: 'system', content: systemPrompt() }];
-  chat.messages.filter(function (m) { return !m.failed && !m.rateLimited; }).slice(-20)
-    .forEach(function (m) { msgs.push({ role: m.role, content: m.content }); });
+  chat.messages.filter(function (m) { return !m.failed && !m.rateLimited; }).slice(-12)
+    .forEach(function (m) { msgs.push({ role: m.role, content: String(m.content || '').slice(0, 4000) }); });
   return msgs;
 }
 function typewriter(row, msg, fullText, done) {
   state.stopTyping = false;
   var contentEl = row.querySelector('.msg-content');
   var i = 0;
-  var step = Math.max(2, Math.ceil(fullText.length / 90));
+  var step = Math.max(4, Math.ceil(fullText.length / 45));
   (function tick() {
     if (state.stopTyping) { msg.content = fullText.slice(0, i) || fullText.slice(0, step); finish(); return; }
     i = Math.min(fullText.length, i + step);
     msg.content = fullText.slice(0, i);
     contentEl.innerHTML = renderMarkdown(msg.content);
     scrollToBottom();
-    if (i < fullText.length) setTimeout(tick, 14);
+    if (i < fullText.length) setTimeout(tick, 8);
     else finish();
   })();
   function finish() {
@@ -589,12 +614,63 @@ function typewriter(row, msg, fullText, done) {
     done();
   }
 }
-function requestReply(chat) {
-  /* Instant creator answer — works even if API is down or rate-limited. */
-  var lastUser = null;
+function chainForMode() {
+  var byId = {};
+  PROVIDERS.forEach(function (p) { byId[p.id] = p; });
+  var order = currentMode() === 'smart'
+    ? ['ovh', 'kilo', 'freeai', 'pollinations', 'llm7']
+    : ['kilo', 'freeai', 'ovh', 'pollinations', 'llm7'];
+  return order.map(function (id) { return byId[id]; }).filter(Boolean);
+}
+var PROVIDER_TIMEOUT = { kilo: 12000, freeai: 14000, ovh: 12000, pollinations: 14000, llm7: 14000 };
+function callAI(chat, onAbortReady) {
+  var messages = buildApiMessages(chat);
+  var temperature = Number(state.data.settings.temperature);
+  var chain = chainForMode();
+  var lastError = null, aborted = false;
+  function tryProvider(idx) {
+    if (idx >= chain.length) return Promise.reject(lastError || { empty: true });
+    var p = chain[idx];
+    var timedOut = false;
+    var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    if (onAbortReady) onAbortReady(ctrl);
+    var timer = setTimeout(function () {
+      timedOut = true;
+      if (ctrl) { try { ctrl.abort(); } catch (e) {} }
+    }, PROVIDER_TIMEOUT[p.id] || 15000);
+    var opts = { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: p.models[0], messages: messages, temperature: temperature, max_tokens: 1600 }) };
+    if (ctrl) opts.signal = ctrl.signal;
+    return fetch(p.url, opts).then(function (res) {
+      clearTimeout(timer);
+      if (res.status === 429) throw { rateLimited: true, wait: 30 };
+      if (!res.ok) throw { http: res.status };
+      return res.json();
+    }).then(function (data) {
+      var text = '';
+      if (data && data.choices && data.choices[0]) {
+        var c = data.choices[0];
+        text = (c.message && c.message.content) || c.text || '';
+      }
+      text = String(text || '').trim();
+      if (!text) throw { empty: true };
+      return text;
+    }).catch(function (err) {
+      clearTimeout(timer);
+      if (err && err.name === 'AbortError' && !timedOut) { aborted = true; err.aborted = true; throw err; }
+      lastError = err;
+      return tryProvider(idx + 1);
+    });
+  }
+  return tryProvider(0);
+}
+function lastUserText(chat) {
   for (var i = chat.messages.length - 1; i >= 0; i--)
-    if (chat.messages[i].role === 'user') { lastUser = chat.messages[i]; break; }
-  var instant = lastUser ? creatorAnswer(lastUser.content) : null;
+    if (chat.messages[i].role === 'user') return chat.messages[i].content;
+  return '';
+}
+function requestReply(chat) {
+  var instant = creatorAnswer(lastUserText(chat));
   if (instant) {
     var im = { id: uid(), role: 'assistant', content: '', ts: Date.now() };
     chat.messages.push(im); chat.updatedAt = Date.now(); autoTitle(chat); saveDataNow();
@@ -608,80 +684,22 @@ function requestReply(chat) {
   var row = appendRow(typingMsg);
   row.querySelector('.msg-content').innerHTML = '<span class="typing"><span></span><span></span><span></span></span>';
   setGenerating(true);
-  state.abort = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-
-  var messages = buildApiMessages(chat);
-  var temperature = Number(state.data.settings.temperature);
-  var chosen = state.data.settings.provider || 'auto';
-  var chain;
-  if (chosen !== 'auto' && providerById(chosen)) {
-    chain = [providerById(chosen)].concat(PROVIDERS.filter(function (p) { return p.id !== chosen; }));
-  } else {
-    /* Own-key providers first if a key is saved, then keyless chain. */
-    chain = PROVIDERS.filter(function (p) { return p.keyField && providerKey(p); })
-      .concat(PROVIDERS.filter(function (p) { return !p.keyField; }));
-  }
-  chain = chain.filter(providerAvailable);
-  var lastError = null, aborted = false;
-
-  function tryProvider(idx) {
-    if (idx >= chain.length) return Promise.reject(lastError || { empty: true });
-    var p = chain[idx];
-    var model = (chosen === p.id && p.models.indexOf(state.data.settings.model) !== -1)
-      ? state.data.settings.model : p.models[0];
-    var headers = { 'Content-Type': 'application/json' };
-    if (p.keyField) headers['Authorization'] = 'Bearer ' + providerKey(p);
-    var timeoutMs = p.id === 'freeai' || p.id === 'llm7' ? 40000 : 60000;
-    var timedOut = false;
-    var timer = setTimeout(function () {
-      timedOut = true;
-      if (state.abort) { try { state.abort.abort(); } catch (e) {} }
-    }, timeoutMs);
-    var opts = { method: 'POST', headers: headers,
-      body: JSON.stringify({ model: model, messages: messages, temperature: temperature, max_tokens: 1500 }) };
-    state.abort = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-    if (state.abort) opts.signal = state.abort.signal;
-    return fetch(p.url, opts).then(function (res) {
-      clearTimeout(timer);
-      if (res.status === 429) {
-        var wait = parseInt(res.headers && res.headers.get ? res.headers.get('Retry-After') : '', 10);
-        throw { rateLimited: true, wait: (wait && wait > 0 && wait <= 300) ? wait : 45, provider: p.id };
-      }
-      if (!res.ok) throw { http: res.status, provider: p.id };
-      return res.json();
-    }).then(function (data) {
-      var text = '';
-      if (data && data.choices && data.choices[0]) {
-        var c = data.choices[0];
-        text = (c.message && c.message.content) || c.text || '';
-      }
-      text = String(text || '').trim();
-      if (!text) throw { empty: true, provider: p.id };
-      return text;
-    }).catch(function (err) {
-      clearTimeout(timer);
-      if (err && err.name === 'AbortError' && !timedOut) { aborted = true; throw err; }
-      lastError = err;
-      return tryProvider(idx + 1);
-    });
-  }
-
-  tryProvider(0).then(function (text) {
+  callAI(chat, function (ctrl) { state.abort = ctrl; }).then(function (text) {
     chat.messages.push(typingMsg); chat.updatedAt = Date.now(); autoTitle(chat);
     typewriter(row, typingMsg, text, function () {
       setGenerating(false); saveDataNow(); renderChatList(); renderMessages();
     });
   }).catch(function (err) {
     setGenerating(false);
-    if (aborted || (err && err.name === 'AbortError')) {
+    if (err && (err.aborted || err.name === 'AbortError')) {
       typingMsg.content = 'Generation stopped.';
       chat.messages.push(typingMsg); saveDataNow(); renderMessages(); return;
     }
     if (err && err.rateLimited) {
-      typingMsg.content = 'All free AI services are busy right now. Please wait a few seconds and tap Retry — your message is saved.';
+      typingMsg.content = 'Muhib AI is busy right now. Please wait a few seconds and tap Retry — your message is saved.';
       typingMsg.rateLimited = true;
       chat.messages.push(typingMsg); chat.updatedAt = Date.now(); saveDataNow();
-      renderMessages(); startCountdown(typingMsg.id, err.wait || 45);
+      renderMessages(); startCountdown(typingMsg.id, err.wait || 30);
       return;
     }
     typingMsg.content = navigator.onLine === false
@@ -720,6 +738,8 @@ function sendMessage(text) {
   saveDataNow(); renderChatList();
   appendRow(msg);
   $('activeChatTitle').textContent = chat.title;
+  var imgPrompt = detectImageRequest(text);
+  if (imgPrompt) { generateImageMessage(chat, imgPrompt); return; }
   requestReply(chat);
 }
 function retryLast(chat) {
@@ -743,11 +763,206 @@ function stopGeneration() {
   setTimeout(function () { if (state.generating && state.stopTyping) setGenerating(false); }, 120);
 }
 
+
+/* ---------- Image generation ---------- */
+function detectImageRequest(text) {
+  var t = String(text || '').trim();
+  var low = t.toLowerCase();
+  var patterns = [
+    /^(?:please\s+)?(?:generate|create|make|draw|paint|design)\s+(?:an?\s+|the\s+)?(?:image|picture|photo|drawing|artwork|poster|logo)\s*(?:of|for|showing)?\s*[:\-]?\s*(.+)$/i,
+    /^(?:image|picture|photo|drawing)\s+(?:of|banao|bana|banado|bana\s+do)\s*[:\-]?\s*(.+)$/i,
+    /^(.+?)\s+(?:ki|ka|ke)?\s*(?:image|tasveer|photo|picture)\s+(?:banao|bana\s+do|banado|bana)$/i,
+    /^(?:mujhe|mujhy|mere\s+liye|meray\s+liye)\s+(?:ek\s+)?(?:image|tasveer|photo|picture)\s+(?:banao|bana\s+do|banado|bana)\s*[:\-]?\s*(.*)$/i,
+    /^(?:tasveer|image|photo)\s+(?:banao|bana\s+do|banado)\s*[:\-]?\s*(.+)$/i
+  ];
+  for (var i = 0; i < patterns.length; i++) {
+    var m = t.match(patterns[i]);
+    if (m) {
+      var prompt = String(m[1] || '').trim().replace(/^(of|for)\s+/i, '');
+      if (prompt) return prompt;
+      return t;
+    }
+  }
+  if (/\b(image|tasveer|picture|photo)\b/.test(low) && /\b(banao|bana|generate|create|draw|make)\b/.test(low)) return t;
+  return null;
+}
+function imageURL(prompt) {
+  var seed = Math.floor(Math.random() * 1000000);
+  return 'https://image.pollinations.ai/prompt/' + encodeURIComponent(prompt) +
+    '?width=1024&height=1024&seed=' + seed + '&nologo=true&referrer=muhib-ai';
+}
+function generateImageMessage(chat, prompt) {
+  var msg = { id: uid(), role: 'assistant', ts: Date.now(),
+    content: 'Here is your image: **' + prompt + '**',
+    image: { url: imageURL(prompt), prompt: prompt } };
+  chat.messages.push(msg); chat.updatedAt = Date.now(); autoTitle(chat);
+  saveDataNow(); renderChatList(); appendRow(msg);
+  $('activeChatTitle').textContent = chat.title;
+}
+function bindGenImages(scope) {
+  if (!scope || !scope.querySelectorAll) return;
+  scope.querySelectorAll('.gen-image-card').forEach(function (card) {
+    var img = card.querySelector('.gen-image');
+    var loading = card.querySelector('.gen-image-loading');
+    var note = card.querySelector('.gen-image-note');
+    var retry = card.querySelector('.gen-image-retry');
+    if (!img || img.getAttribute('data-bound')) return;
+    img.setAttribute('data-bound', '1');
+    function ok() { if (loading) loading.classList.add('hidden'); img.classList.add('loaded'); scrollToBottom(); }
+    function fail() {
+      if (loading) loading.textContent = 'Image could not load yet.';
+      if (note) note.classList.remove('hidden');
+      if (retry) retry.classList.remove('hidden');
+    }
+    if (img.complete && img.naturalWidth > 0) ok();
+    else if (img.complete && img.src) { /* may still be loading from cache miss */ }
+    img.addEventListener('load', ok);
+    img.addEventListener('error', fail);
+    setTimeout(function () { if (!img.classList.contains('loaded') && !(img.complete && img.naturalWidth > 0)) fail(); }, 60000);
+  });
+}
+
+/* ---------- Live voice call ---------- */
+var callState = { active: false, muted: false, speaker: true, lang: 'en-US', recog: null, busy: false, listening: false };
+function callStatus(text, mode) {
+  var el = $('callStatus'); if (el) el.textContent = text;
+  var wave = $('callWave');
+  if (wave) wave.className = 'call-wave' + (mode ? ' ' + mode : '');
+  var av = $('callAvatar');
+  if (av) av.className = 'call-avatar' + (mode ? ' ' + mode : '');
+}
+function callTranscript(who, text) {
+  var box = $('callTranscript'); if (!box) return;
+  var line = document.createElement('div');
+  line.className = 'call-line ' + who;
+  line.innerHTML = '<strong>' + (who === 'user' ? 'You' : 'Muhib AI') + ':</strong> ' + esc(text);
+  box.appendChild(line);
+  while (box.children.length > 6) box.removeChild(box.firstChild);
+  box.scrollTop = box.scrollHeight;
+}
+function callSpeak(text, done) {
+  if (!callState.speaker || !window.speechSynthesis) { if (done) done(); return; }
+  window.speechSynthesis.cancel();
+  var clean = String(text).replace(/```[\s\S]*?```/g, ' code block ').replace(/[#>*`_|\[\]()]/g, ' ').replace(/\s+/g, ' ').slice(0, 900);
+  var u = new SpeechSynthesisUtterance(clean);
+  u.lang = /[\u0600-\u06FF]/.test(clean) || callState.lang === 'ur-PK' ? 'ur-PK' : 'en-US';
+  u.rate = 1.02;
+  u.onend = function () { if (done) done(); };
+  u.onerror = function () { if (done) done(); };
+  callStatus('Speaking…', 'speaking');
+  window.speechSynthesis.speak(u);
+}
+function callListen() {
+  if (!callState.active || callState.muted || callState.busy) return;
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) return;
+  try { if (callState.recog) callState.recog.abort(); } catch (e) {}
+  var recog = new SR();
+  callState.recog = recog;
+  recog.lang = callState.lang;
+  recog.interimResults = true;
+  recog.continuous = false;
+  var finalText = '';
+  recog.onresult = function (ev) {
+    var interim = '';
+    for (var i = ev.resultIndex; i < ev.results.length; i++) {
+      if (ev.results[i].isFinal) finalText += ev.results[i][0].transcript;
+      else interim += ev.results[i][0].transcript;
+    }
+    if (interim) callStatus('Listening… ' + interim.slice(0, 60), 'listening');
+  };
+  recog.onerror = function (ev) {
+    callState.listening = false;
+    if (!callState.active) return;
+    if (ev && (ev.error === 'not-allowed' || ev.error === 'service-not-allowed')) {
+      callStatus('Microphone permission is needed for the call. Please allow it and tap Call again.', '');
+      callTranscript('ai', 'Microphone permission is needed for the call. Please allow microphone access in your browser.');
+      return;
+    }
+    if (!callState.busy && !callState.muted) setTimeout(callListen, 600);
+  };
+  recog.onend = function () {
+    callState.listening = false;
+    if (!callState.active || callState.busy) return;
+    var text = finalText.trim();
+    if (text) callHandleUser(text);
+    else if (!callState.muted) setTimeout(callListen, 350);
+  };
+  try {
+    recog.start(); callState.listening = true;
+    callStatus('Listening… speak now', 'listening');
+  } catch (e) { setTimeout(callListen, 800); }
+}
+function callHandleUser(text) {
+  var chat = activeChat() || createChat(false);
+  callTranscript('user', text);
+  var userMsg = { id: uid(), role: 'user', content: text, ts: Date.now() };
+  chat.messages.push(userMsg); chat.updatedAt = Date.now(); autoTitle(chat);
+  saveDataNow(); renderChatList(); appendRow(userMsg);
+  var instant = creatorAnswer(text);
+  if (instant) { callReply(chat, instant); return; }
+  var imgPrompt = detectImageRequest(text);
+  if (imgPrompt) {
+    callReply(chat, 'Okay, I am creating that image in the chat for you.');
+    generateImageMessage(chat, imgPrompt);
+    return;
+  }
+  callState.busy = true;
+  callStatus('Thinking…', 'thinking');
+  callAI(chat, function (ctrl) { state.abort = ctrl; }).then(function (reply) {
+    callState.busy = false;
+    callReply(chat, reply);
+  }).catch(function () {
+    callState.busy = false;
+    callReply(chat, 'Sorry, I could not reply just now. Please say that again.');
+  });
+}
+function callReply(chat, reply) {
+  var msg = { id: uid(), role: 'assistant', content: reply, ts: Date.now() };
+  chat.messages.push(msg); chat.updatedAt = Date.now();
+  saveDataNow(); renderChatList(); appendRow(msg);
+  callTranscript('ai', reply.replace(/[#>*`]/g, '').slice(0, 300));
+  callSpeak(reply, function () {
+    if (callState.active && !callState.muted) callListen();
+    else if (callState.active) callStatus('Muted — tap Mute to speak again', '');
+  });
+}
+function startCall() {
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  $('callOverlay').classList.remove('hidden');
+  $('callTranscript').innerHTML = '';
+  callState.active = true; callState.muted = false; callState.speaker = true; callState.busy = false;
+  updateCallButtons();
+  if (!SR) {
+    callStatus('Voice call is not supported in this browser.', '');
+    callTranscript('ai', 'Voice call needs a browser with speech recognition, like Chrome on Android. You can still type your message in the chat.');
+    return;
+  }
+  var greet = callState.lang === 'ur-PK' ? 'Assalamualaikum! Main Muhib AI hoon. Aap boliye, main sun raha hoon.' : 'Hello! I am Muhib AI. Go ahead, I am listening.';
+  callTranscript('ai', greet);
+  callSpeak(greet, function () { if (callState.active) callListen(); });
+  if (!window.speechSynthesis) callListen();
+}
+function endCall() {
+  callState.active = false; callState.busy = false; callState.listening = false;
+  try { if (callState.recog) callState.recog.abort(); } catch (e) {}
+  if (window.speechSynthesis) window.speechSynthesis.cancel();
+  $('callOverlay').classList.add('hidden');
+  toast('Call ended.');
+}
+function updateCallButtons() {
+  var mute = $('callMuteBtn'), spk = $('callSpeakerBtn');
+  if (mute) { mute.classList.toggle('off', callState.muted); mute.querySelector('span').textContent = callState.muted ? 'Unmute' : 'Mute'; }
+  if (spk) { spk.classList.toggle('off', !callState.speaker); spk.querySelector('span').textContent = callState.speaker ? 'Speaker' : 'Muted'; }
+  $('callLangEn').classList.toggle('active', callState.lang === 'en-US');
+  $('callLangUr').classList.toggle('active', callState.lang === 'ur-PK');
+}
+
 /* ---------- Export / backup / account ---------- */
 function chatToMarkdown(chat) {
   var out = '# ' + chat.title + '\n\nExported from Muhib AI · ' + new Date().toLocaleString() + '\n';
   chat.messages.forEach(function (m) {
-    out += '\n## ' + (m.role === 'user' ? 'You' : 'Muhib AI') + ' — ' + new Date(m.ts).toLocaleString() + '\n\n' + m.content + '\n';
+    out += '\n## ' + (m.role === 'user' ? 'You' : 'Muhib AI') + ' — ' + new Date(m.ts).toLocaleString() + '\n\n' + m.content + (m.image && m.image.url ? '\n\n![Generated image](' + m.image.url + ')' : '') + '\n';
   });
   return out;
 }
@@ -872,10 +1087,30 @@ function bindEvents() {
   $('closeSidebarBtn').addEventListener('click', closeSidebar);
   $('sidebarOverlay').addEventListener('click', closeSidebar);
   $('sendBtn').addEventListener('click', submitComposer);
-  $('stopBtn').addEventListener('click', stopGeneration);
-  $('composer').addEventListener('keydown', function (ev) {
-    if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); submitComposer(); }
+  $('callBtn').addEventListener('click', startCall);
+  $('callEndBtn').addEventListener('click', endCall);
+  $('callMuteBtn').addEventListener('click', function () {
+    callState.muted = !callState.muted; updateCallButtons();
+    if (callState.muted) {
+      try { if (callState.recog) callState.recog.abort(); } catch (e) {}
+      callStatus('Muted — tap Unmute to speak', '');
+    } else if (callState.active && !callState.busy) callListen();
   });
+  $('callSpeakerBtn').addEventListener('click', function () {
+    callState.speaker = !callState.speaker; updateCallButtons();
+    if (!callState.speaker && window.speechSynthesis) window.speechSynthesis.cancel();
+    toast(callState.speaker ? 'Speaker on.' : 'Speaker off — replies will show as text.');
+  });
+  $('callLangEn').addEventListener('click', function () { callState.lang = 'en-US'; updateCallButtons(); if (callState.active && !callState.busy && !callState.muted) callListen(); });
+  $('callLangUr').addEventListener('click', function () { callState.lang = 'ur-PK'; updateCallButtons(); if (callState.active && !callState.busy && !callState.muted) callListen(); });
+  $('imageBtn').addEventListener('click', function () {
+    var text = $('composer').value.trim();
+    if (text) { $('composer').value = ''; autoGrow(); updateCharCount(); sendMessage('Create an image of ' + text); return; }
+    openGeneric({ title: 'Create Image', text: 'Describe the image you want:', input: '', confirmText: 'Create Image',
+      onConfirm: function (val) { if (val && val.trim()) sendMessage('Create an image of ' + val.trim()); } });
+  });
+  $('stopBtn').addEventListener('click', stopGeneration);
+  /* Enter makes a new line. Message sends only with the Send button. */
   $('composer').addEventListener('input', function () { autoGrow(); updateCharCount(); });
   $('suggestionChips').addEventListener('click', function (ev) {
     var chip = ev.target.closest ? ev.target.closest('[data-prompt]') : null;
@@ -898,10 +1133,35 @@ function bindEvents() {
 
   /* Message actions (delegated) */
   $('messages').addEventListener('click', function (ev) {
-    var codeBtn = ev.target.closest ? ev.target.closest('.code-copy') : null;
+    var codeBtn = ev.target.closest ? ev.target.closest('.code-copy,.code-download,.code-wrap-btn') : null;
     if (codeBtn) {
-      var pre = codeBtn.parentElement.querySelector('pre');
-      copyText(pre ? pre.textContent : '', 'Code copied!'); return;
+      var block = codeBtn.closest('.code-block');
+      var pre = block ? block.querySelector('.code-pre') : null;
+      var codeText = pre ? pre.textContent : '';
+      if (codeBtn.classList.contains('code-copy')) copyText(codeText, 'Code copied!');
+      else if (codeBtn.classList.contains('code-wrap-btn')) block.classList.toggle('wrap');
+      else {
+        var lang = block ? block.getAttribute('data-lang') : 'code';
+        downloadFile('muhib-ai-code.' + (CODE_EXT[lang] || 'txt'), codeText, 'text/plain;charset=utf-8');
+        toast('Code file downloaded.');
+      }
+      return;
+    }
+    var imgDl = ev.target.closest ? ev.target.closest('[data-img-download]') : null;
+    if (imgDl) {
+      var url = imgDl.getAttribute('data-img-download');
+      fetch(url).then(function (r) { return r.blob(); }).then(function (blob) {
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob); a.download = 'muhib-ai-image.jpg';
+        document.body.appendChild(a); a.click(); document.body.removeChild(a);
+        setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000);
+      }).catch(function () { window.open(url, '_blank', 'noopener'); });
+      return;
+    }
+    var imgRetry = ev.target.closest ? ev.target.closest('[data-img-retry]') : null;
+    if (imgRetry) {
+      var chat2 = activeChat(); if (chat2) generateImageMessage(chat2, imgRetry.getAttribute('data-img-retry') || 'beautiful art');
+      return;
     }
     var btn = ev.target.closest ? ev.target.closest('[data-msg-action]') : null;
     if (!btn || btn.disabled) return;
@@ -933,11 +1193,6 @@ function bindEvents() {
   $('settingsModal').addEventListener('click', function (ev) { if (ev.target === this) this.classList.add('hidden'); });
   function settingChanged() {
     state.data.settings.provider = $('providerSelect').value;
-    state.data.settings.model = $('modelSelect').value;
-    if (!state.data.settings.apiKeys) state.data.settings.apiKeys = {};
-    state.data.settings.apiKeys.groqKey = $('groqKey').value.trim();
-    state.data.settings.apiKeys.geminiKey = $('geminiKey').value.trim();
-    state.data.settings.apiKeys.openrouterKey = $('openrouterKey').value.trim();
     renderProviderOptions();
     state.data.settings.temperature = Number($('tempRange').value);
     $('tempValue').textContent = Number($('tempRange').value).toFixed(1);
@@ -948,7 +1203,7 @@ function bindEvents() {
     document.body.setAttribute('data-font', state.data.settings.fontSize);
     saveData();
   }
-  ['providerSelect', 'modelSelect', 'tempRange', 'personalitySelect', 'themeSelect', 'fontSelect', 'groqKey', 'geminiKey', 'openrouterKey'].forEach(function (id) {
+  ['providerSelect', 'tempRange', 'personalitySelect', 'themeSelect', 'fontSelect'].forEach(function (id) {
     $(id).addEventListener('change', settingChanged);
     $(id).addEventListener('input', settingChanged);
   });
@@ -995,6 +1250,11 @@ window.MuhibAI = {
   creatorAnswer: creatorAnswer,
   renderMarkdown: renderMarkdown,
   flushSave: saveDataNow,
-  getState: function () { return state; }
+  getState: function () { return state; },
+  detectImageRequest: detectImageRequest,
+  highlightCode: highlightCode,
+  callState: callState,
+  startCall: startCall,
+  endCall: endCall
 };
 })();
