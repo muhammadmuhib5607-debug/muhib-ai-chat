@@ -1,8 +1,43 @@
 'use strict';
 /* Muhib AI — created by Muhib Imran. Vanilla JS, no API key needed (Pollinations keyless). */
 (function () {
-var API_URL = 'https://text.pollinations.ai/openai';
-var MODELS_URL = 'https://text.pollinations.ai/models';
+/* Free provider chain — tested live 2026-12-22. No key needed for keyless ones. */
+var PROVIDERS = [
+  { id:'kilo', name:'Kilo Gateway (free, no key)', url:'https://api.kilo.ai/api/gateway/chat/completions',
+    models:['kilo-auto/free','upstage/solar-mini-4-5-free','~recursive/flint-latest:free','recursive/flint-v1.1:free','prime-intellect/intellect-4:free'],
+    note:'About 100 free requests/hour. Fast.' },
+  { id:'freeai', name:'Free.ai (free, no key)', url:'https://api.free.ai/v1/chat/completions',
+    models:['qwen7b'], note:'Free open models. Can be slow.' },
+  { id:'ovh', name:'OVHcloud (free, no key)', url:'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions',
+    models:['gpt-oss-20b','gpt-oss-120b','Meta-Llama-3_3-70B-Instruct','Mistral-Small-3.2-24B-Instruct-2506'],
+    note:'Anonymous, about 2 requests/minute per model.' },
+  { id:'pollinations', name:'Pollinations (free, no key)', url:'https://text.pollinations.ai/openai',
+    models:['openai'], note:'Free, but busy at times (rate limit).' },
+  { id:'llm7', name:'LLM7.io (free, no key)', url:'https://api.llm7.io/v1/chat/completions',
+    models:['gpt-oss:20b','mistral-Nemo-Instruct-2407'], note:'Free open models, sometimes slow.' },
+  { id:'groq', name:'Groq (your free key)', url:'https://api.groq.com/openai/v1/chat/completions', keyField:'groqKey',
+    models:['llama-3.3-70b-versatile','llama-3.1-8b-instant'], note:'Needs your free Groq key. Very fast.' },
+  { id:'gemini', name:'Gemini (your free key)', url:'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', keyField:'geminiKey',
+    models:['gemini-2.0-flash','gemini-2.5-flash'], note:'Needs your free Gemini key.' },
+  { id:'openrouter', name:'OpenRouter (your free key)', url:'https://openrouter.ai/api/v1/chat/completions', keyField:'openrouterKey',
+    models:['meta-llama/llama-3.3-70b-instruct:free','google/gemma-3-27b-it:free'], note:'Needs your free OpenRouter key.' }
+];
+function providerById(id){ for(var i=0;i<PROVIDERS.length;i++) if(PROVIDERS[i].id===id) return PROVIDERS[i]; return null; }
+function providerKey(p){ return p.keyField ? String((state.data.settings.apiKeys||{})[p.keyField]||'').trim() : ''; }
+function providerAvailable(p){ return !p.keyField || !!providerKey(p); }
+var SVG = {
+  pin:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-6-5.3-6-10a6 6 0 0 1 12 0c0 4.7-6 10-6 10z"/><circle cx="12" cy="11" r="2.4"/></svg>',
+  pinFill:'<svg class="ic" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2"><path d="M12 21s-6-5.3-6-10a6 6 0 0 1 12 0c0 4.7-6 10-6 10z"/></svg>',
+  edit:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3l4 4L8 20l-5 1 1-5z"/></svg>',
+  trash:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3m-8 0l1 13h8l1-13"/></svg>',
+  copy:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>',
+  speak:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4h4l5 4V6l-5 4z"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></svg>',
+  regen:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 3v4h-4"/></svg>',
+  warn:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4L2.5 20h19z"/><path d="M12 10v4m0 3v.5"/></svg>',
+  clock:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  up:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V6m0 0l-5 5m5-5l5 5"/></svg>',
+  logo:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 4.6L18 9l-4.2 1.4L12 15l-1.8-4.6L6 9l4.2-1.4z"/></svg>'
+};
 var USERS_KEY = 'muhib_ai_users_v1';
 var SESSION_KEY = 'muhib_ai_session_v1';
 var DATA_PREFIX = 'muhib_ai_data_v1_';
@@ -107,7 +142,7 @@ function saveJSON(key, val) { try { localStorage.setItem(key, JSON.stringify(val
 function loadUsers() { return loadJSON(USERS_KEY, {}); }
 function defaultData() {
   return { chats: [], activeChatId: null,
-    settings: { model: 'openai', temperature: 0.7, personality: 'friendly', theme: 'light', fontSize: 'medium' } };
+    settings: { provider: 'auto', model: 'kilo-auto/free', temperature: 0.7, personality: 'friendly', theme: 'light', fontSize: 'medium', apiKeys: {} } };
 }
 function dataKey() { return DATA_PREFIX + (state.user ? state.user.toLowerCase() : 'guest'); }
 
@@ -354,12 +389,12 @@ function renderChatList() {
     item.className = 'chat-item' + (chat.id === state.data.activeChatId ? ' active' : '');
     item.setAttribute('data-chat-id', chat.id);
     item.innerHTML =
-      '<div class="chat-item-main"><div class="chat-item-title">' + (chat.pinned ? '📌 ' : '') + esc(chat.title) + '</div>' +
+      '<div class="chat-item-main"><div class="chat-item-title">' + '' + esc(chat.title) + '</div>' +
       '<div class="chat-item-date">' + esc(fmtDate(chat.updatedAt)) + ' · ' + chat.messages.length + ' messages</div></div>' +
       '<div class="chat-item-actions">' +
-      '<button class="mini-btn" type="button" data-action="pin" title="' + (chat.pinned ? 'Unpin' : 'Pin') + '">' + (chat.pinned ? '📌' : '📍') + '</button>' +
-      '<button class="mini-btn" type="button" data-action="rename" title="Rename">✏️</button>' +
-      '<button class="mini-btn" type="button" data-action="delete" title="Delete">🗑️</button></div>';
+      '<button class="mini-btn" type="button" data-action="pin" title="' + (chat.pinned ? 'Unpin' : 'Pin') + '">' + (chat.pinned ? SVG.pinFill : SVG.pin) + '</button>' +
+      '<button class="mini-btn" type="button" data-action="rename" title="Rename">' + SVG.edit + '</button>' +
+      '<button class="mini-btn" type="button" data-action="delete" title="Delete">' + SVG.trash + '</button></div>';
     item.addEventListener('click', function (ev) {
       var btn = ev.target.closest ? ev.target.closest('[data-action]') : null;
       if (btn) { ev.stopPropagation(); chatAction(btn.getAttribute('data-action'), chat); return; }
@@ -400,17 +435,17 @@ function chatAction(action, chat) {
 /* ---------- Messages rendering ---------- */
 function messageHTML(msg, isLastAssistant) {
   var who = msg.role === 'user' ? 'You' : 'Muhib AI';
-  var actions = '<button class="mini-btn" type="button" data-msg-action="copy">Copy</button>';
+  var actions = '<button class="mini-btn" type="button" data-msg-action="copy">' + SVG.copy + ' Copy</button>';
   if (msg.role === 'assistant') {
-    actions += '<button class="mini-btn" type="button" data-msg-action="speak">🔊 Listen</button>';
-    if (isLastAssistant) actions += '<button class="mini-btn" type="button" data-msg-action="regenerate">↻ Regenerate</button>';
+    actions += '<button class="mini-btn" type="button" data-msg-action="speak">' + SVG.speak + ' Listen</button>';
+    if (isLastAssistant) actions += '<button class="mini-btn" type="button" data-msg-action="regenerate">' + SVG.regen + ' Regenerate</button>';
   } else {
-    actions += '<button class="mini-btn" type="button" data-msg-action="edit">✏️ Edit</button>';
+    actions += '<button class="mini-btn" type="button" data-msg-action="edit">' + SVG.edit + ' Edit</button>';
   }
   var extra = '';
-  if (msg.failed) extra = '<div class="failed-note">⚠ This reply failed. <button class="btn btn-soft btn-small retry-btn" type="button" data-msg-action="retry">Retry</button></div>';
-  if (msg.rateLimited) extra = '<div class="failed-note">⏳ The free AI service is busy (rate limit). <span class="countdown"></span> <button class="btn btn-soft btn-small retry-btn" type="button" data-msg-action="retry">Retry</button></div>';
-  return '<div class="msg-avatar">' + (msg.role === 'user' ? 'You'.charAt(0) : 'M') + '</div>' +
+  if (msg.failed) extra = '<div class="failed-note">' + SVG.warn + ' This reply failed. <button class="btn btn-soft btn-small retry-btn" type="button" data-msg-action="retry">Retry</button></div>';
+  if (msg.rateLimited) extra = '<div class="failed-note">' + SVG.clock + ' All free AI services are busy right now. <span class="countdown"></span> <button class="btn btn-soft btn-small retry-btn" type="button" data-msg-action="retry">Retry</button></div>';
+  return '<div class="msg-avatar">' + (msg.role === 'user' ? 'You'.charAt(0) : SVG.logo) + '</div>' +
     '<div class="msg-bubble"><div class="msg-content">' + renderMarkdown(msg.content) + '</div>' + extra +
     '<div class="msg-meta"><span>' + who + ' · ' + esc(fmtTime(msg.ts)) + '</span>' +
     '<span class="msg-actions">' + actions + '</span></div></div>';
@@ -426,7 +461,7 @@ function renderMessages() {
   if (msgs.length > state.renderLimit) {
     var earlier = document.createElement('button');
     earlier.className = 'btn btn-soft btn-small show-earlier'; earlier.type = 'button';
-    earlier.textContent = '⬆ Show earlier messages (' + (msgs.length - state.renderLimit) + ' more)';
+    earlier.innerHTML = SVG.up + ' Show earlier messages (' + (msgs.length - state.renderLimit) + ' more)';
     earlier.addEventListener('click', function () { state.renderLimit += RENDER_LIMIT; renderMessages(); });
     box.appendChild(earlier);
   }
@@ -483,31 +518,44 @@ function applySettingsToUI() {
   var s = state.data.settings;
   document.body.setAttribute('data-theme', s.theme || 'light');
   document.body.setAttribute('data-font', s.fontSize || 'medium');
-  $('modelSelect').value = s.model || 'openai';
-  if ($('modelSelect').value !== s.model) {
-    var opt = document.createElement('option'); opt.value = s.model; opt.textContent = s.model;
-    $('modelSelect').appendChild(opt); $('modelSelect').value = s.model;
-  }
+  if (!s.apiKeys) s.apiKeys = {};
+  renderProviderOptions();
+  $('groqKey').value = s.apiKeys.groqKey || '';
+  $('geminiKey').value = s.apiKeys.geminiKey || '';
+  $('openrouterKey').value = s.apiKeys.openrouterKey || '';
   $('tempRange').value = s.temperature; $('tempValue').textContent = Number(s.temperature).toFixed(1);
   $('personalitySelect').value = s.personality || 'friendly';
   $('themeSelect').value = s.theme || 'light';
   $('fontSelect').value = s.fontSize || 'medium';
 }
-function fetchModels() {
-  if (state.modelsLoaded || typeof fetch !== 'function') return;
-  fetch(MODELS_URL).then(function (r) { return r.ok ? r.json() : null; }).then(function (data) {
-    if (!data) return;
-    var list = Array.isArray(data) ? data : (data.data || data.models || []);
-    var names = list.map(function (m) { return typeof m === 'string' ? m : (m.id || m.name); }).filter(Boolean);
-    if (!names.length) return;
-    if (names.indexOf('openai') === -1) names.unshift('openai'); names = names.filter(function(n){return n!=='openai-fast';});
-    var sel = $('modelSelect'); sel.innerHTML = '';
-    names.forEach(function (n) { var o = document.createElement('option'); o.value = n; o.textContent = n; sel.appendChild(o); });
-    sel.value = state.data.settings.model;
-    if (sel.value !== state.data.settings.model) sel.value = 'openai';
-    state.modelsLoaded = true;
-  }).catch(function () { /* keep fallback openai */ });
+function renderProviderOptions() {
+  var sel = $('providerSelect'); if (!sel) return;
+  var cur = state.data.settings.provider || 'auto';
+  sel.innerHTML = '';
+  var auto = document.createElement('option'); auto.value = 'auto';
+  auto.textContent = 'Auto — best free provider (recommended)'; sel.appendChild(auto);
+  PROVIDERS.forEach(function (p) {
+    var o = document.createElement('option'); o.value = p.id;
+    o.textContent = p.name + (p.keyField && !providerKey(p) ? ' — add key below' : ' — online');
+    sel.appendChild(o);
+  });
+  sel.value = cur; if (sel.value !== cur) sel.value = 'auto';
+  renderModelOptions();
 }
+function renderModelOptions() {
+  var sel = $('modelSelect'); if (!sel) return;
+  var pid = state.data.settings.provider || 'auto';
+  var p = providerById(pid) || PROVIDERS[0];
+  sel.innerHTML = '';
+  p.models.forEach(function (m) { var o = document.createElement('option'); o.value = m; o.textContent = m; sel.appendChild(o); });
+  if (p.models.indexOf(state.data.settings.model) !== -1) sel.value = state.data.settings.model;
+  else { sel.value = p.models[0]; state.data.settings.model = p.models[0]; }
+  var st = $('providerStatus');
+  if (st) st.textContent = pid === 'auto'
+    ? 'Auto tries Kilo, then Free.ai, OVH, Pollinations and LLM7 until one replies. No key needed.'
+    : p.note;
+}
+function fetchModels() { renderProviderOptions(); }
 
 /* ---------- Sending / AI API ---------- */
 function setGenerating(on) {
@@ -562,46 +610,75 @@ function requestReply(chat) {
   setGenerating(true);
   state.abort = (typeof AbortController !== 'undefined') ? new AbortController() : null;
 
-  var body = { model: state.data.settings.model || 'openai',
-    messages: buildApiMessages(chat), temperature: Number(state.data.settings.temperature) };
-  var opts = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
-  if (state.abort) opts.signal = state.abort.signal;
+  var messages = buildApiMessages(chat);
+  var temperature = Number(state.data.settings.temperature);
+  var chosen = state.data.settings.provider || 'auto';
+  var chain;
+  if (chosen !== 'auto' && providerById(chosen)) {
+    chain = [providerById(chosen)].concat(PROVIDERS.filter(function (p) { return p.id !== chosen; }));
+  } else {
+    /* Own-key providers first if a key is saved, then keyless chain. */
+    chain = PROVIDERS.filter(function (p) { return p.keyField && providerKey(p); })
+      .concat(PROVIDERS.filter(function (p) { return !p.keyField; }));
+  }
+  chain = chain.filter(providerAvailable);
+  var lastError = null, aborted = false;
 
-  function doFetch(o) { return fetch(API_URL, o); }
-  doFetch(opts).then(function (res) {
-    if (res.status === 400 && body.model !== 'openai') {
-      body.model = 'openai';
-      var o2 = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
-      if (state.abort) o2.signal = state.abort.signal;
-      return doFetch(o2);
-    }
-    return res;
-  }).then(function (res) {
-    if (res.status === 429) {
-      var wait = parseInt(res.headers && res.headers.get ? res.headers.get('Retry-After') : '', 10);
-      throw { rateLimited: true, wait: (wait && wait > 0 && wait <= 300) ? wait : 45 };
-    }
-    if (!res.ok) throw { http: res.status };
-    return res.json();
-  }).then(function (data) {
-    var text = '';
-    if (data && data.choices && data.choices[0]) {
-      var c = data.choices[0];
-      text = (c.message && c.message.content) || c.text || '';
-    }
-    if (!text) throw { empty: true };
+  function tryProvider(idx) {
+    if (idx >= chain.length) return Promise.reject(lastError || { empty: true });
+    var p = chain[idx];
+    var model = (chosen === p.id && p.models.indexOf(state.data.settings.model) !== -1)
+      ? state.data.settings.model : p.models[0];
+    var headers = { 'Content-Type': 'application/json' };
+    if (p.keyField) headers['Authorization'] = 'Bearer ' + providerKey(p);
+    var timeoutMs = p.id === 'freeai' || p.id === 'llm7' ? 40000 : 60000;
+    var timedOut = false;
+    var timer = setTimeout(function () {
+      timedOut = true;
+      if (state.abort) { try { state.abort.abort(); } catch (e) {} }
+    }, timeoutMs);
+    var opts = { method: 'POST', headers: headers,
+      body: JSON.stringify({ model: model, messages: messages, temperature: temperature, max_tokens: 1500 }) };
+    state.abort = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    if (state.abort) opts.signal = state.abort.signal;
+    return fetch(p.url, opts).then(function (res) {
+      clearTimeout(timer);
+      if (res.status === 429) {
+        var wait = parseInt(res.headers && res.headers.get ? res.headers.get('Retry-After') : '', 10);
+        throw { rateLimited: true, wait: (wait && wait > 0 && wait <= 300) ? wait : 45, provider: p.id };
+      }
+      if (!res.ok) throw { http: res.status, provider: p.id };
+      return res.json();
+    }).then(function (data) {
+      var text = '';
+      if (data && data.choices && data.choices[0]) {
+        var c = data.choices[0];
+        text = (c.message && c.message.content) || c.text || '';
+      }
+      text = String(text || '').trim();
+      if (!text) throw { empty: true, provider: p.id };
+      return text;
+    }).catch(function (err) {
+      clearTimeout(timer);
+      if (err && err.name === 'AbortError' && !timedOut) { aborted = true; throw err; }
+      lastError = err;
+      return tryProvider(idx + 1);
+    });
+  }
+
+  tryProvider(0).then(function (text) {
     chat.messages.push(typingMsg); chat.updatedAt = Date.now(); autoTitle(chat);
-    typewriter(row, typingMsg, String(text), function () {
+    typewriter(row, typingMsg, text, function () {
       setGenerating(false); saveDataNow(); renderChatList(); renderMessages();
     });
   }).catch(function (err) {
     setGenerating(false);
-    if (err && err.name === 'AbortError') {
+    if (aborted || (err && err.name === 'AbortError')) {
       typingMsg.content = 'Generation stopped.';
       chat.messages.push(typingMsg); saveDataNow(); renderMessages(); return;
     }
     if (err && err.rateLimited) {
-      typingMsg.content = 'The free AI service is a little busy right now (rate limit). Please wait a few seconds and tap Retry — your message is saved.';
+      typingMsg.content = 'All free AI services are busy right now. Please wait a few seconds and tap Retry — your message is saved.';
       typingMsg.rateLimited = true;
       chat.messages.push(typingMsg); chat.updatedAt = Date.now(); saveDataNow();
       renderMessages(); startCountdown(typingMsg.id, err.wait || 45);
@@ -855,7 +932,13 @@ function bindEvents() {
   });
   $('settingsModal').addEventListener('click', function (ev) { if (ev.target === this) this.classList.add('hidden'); });
   function settingChanged() {
+    state.data.settings.provider = $('providerSelect').value;
     state.data.settings.model = $('modelSelect').value;
+    if (!state.data.settings.apiKeys) state.data.settings.apiKeys = {};
+    state.data.settings.apiKeys.groqKey = $('groqKey').value.trim();
+    state.data.settings.apiKeys.geminiKey = $('geminiKey').value.trim();
+    state.data.settings.apiKeys.openrouterKey = $('openrouterKey').value.trim();
+    renderProviderOptions();
     state.data.settings.temperature = Number($('tempRange').value);
     $('tempValue').textContent = Number($('tempRange').value).toFixed(1);
     state.data.settings.personality = $('personalitySelect').value;
@@ -865,7 +948,7 @@ function bindEvents() {
     document.body.setAttribute('data-font', state.data.settings.fontSize);
     saveData();
   }
-  ['modelSelect', 'tempRange', 'personalitySelect', 'themeSelect', 'fontSelect'].forEach(function (id) {
+  ['providerSelect', 'modelSelect', 'tempRange', 'personalitySelect', 'themeSelect', 'fontSelect', 'groqKey', 'geminiKey', 'openrouterKey'].forEach(function (id) {
     $(id).addEventListener('change', settingChanged);
     $(id).addEventListener('input', settingChanged);
   });
@@ -908,6 +991,7 @@ else init();
 
 /* Small public surface (also used by automated tests). */
 window.MuhibAI = {
+  providers: PROVIDERS,
   creatorAnswer: creatorAnswer,
   renderMarkdown: renderMarkdown,
   flushSave: saveDataNow,
