@@ -30,6 +30,7 @@ var SVG = {
   warn:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4L2.5 20h19z"/><path d="M12 10v4m0 3v.5"/></svg>',
   clock:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
   up:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V6m0 0l-5 5m5-5l5 5"/></svg>',
+  check:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5 5L20 6.5"/></svg>',
   logo:'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 4.6L18 9l-4.2 1.4L12 15l-1.8-4.6L6 9l4.2-1.4z"/></svg>'
 };
 var USERS_KEY = 'muhib_ai_users_v1';
@@ -139,8 +140,8 @@ function loadJSON(key, fallback) {
 function saveJSON(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) { toast('Storage is full. Please export a backup and delete old chats.'); } }
 function loadUsers() { return loadJSON(USERS_KEY, {}); }
 function defaultData() {
-  return { chats: [], activeChatId: null,
-    settings: { provider: 'auto', model: 'kilo-auto/free', temperature: 0.7, personality: 'friendly', theme: 'light', fontSize: 'medium', apiKeys: {} } };
+  return { chats: [], activeChatId: null, memory: [], tasks: [],
+    settings: { provider: 'auto', model: 'kilo-auto/free', temperature: 0.7, personality: 'friendly', theme: 'light', fontSize: 'medium', apiKeys: {}, agentMode: true, voice: 'warm' } };
 }
 function dataKey() { return DATA_PREFIX + (state.user ? state.user.toLowerCase() : 'guest'); }
 
@@ -446,7 +447,13 @@ function creatorAnswer(text) {
 }
 function systemPrompt() {
   var p = PERSONALITIES[state.data.settings.personality] || PERSONALITIES.friendly;
-  return p + CREATOR_RULE + CODE_RULE + NO_IMAGE_RULE + ' Reply in the same language the user writes in (English, Urdu or Roman Urdu).';
+  var now = new Date();
+  var extra = ' Current date and time: ' + now.toLocaleString() + ' (' + (Intl.DateTimeFormat().resolvedOptions().timeZone || 'local') + ').';
+  var mem = (state.data.memory || []).slice(-30);
+  if (mem.length) extra += ' Things the user asked you to remember: ' + mem.map(function (m) { return m.text; }).join('; ') + '. Use them naturally when relevant.';
+  if (state.data.settings.agentMode !== false)
+    extra += ' AGENT MODE: You are an agent, not just a chatbot. For multi-part requests, work step by step: understand the goal, use any tool results provided (web search, calculator, files, memory, tasks), then give a complete final answer. Be proactive and finish the whole task. When search results are provided, answer from them and cite sources like [1], [2].';
+  return p + CREATOR_RULE + CODE_RULE + NO_IMAGE_RULE + extra + ' Reply in the same language the user writes in (English, Urdu or Roman Urdu).';
 }
 
 /* ---------- Auth ---------- */
@@ -470,6 +477,10 @@ function enterApp(username, guest) {
   var loaded = loadJSON(dataKey(), null);
   state.data = loaded && loaded.chats ? loaded : defaultData();
   if (!state.data.settings) state.data.settings = defaultData().settings;
+  if (!Array.isArray(state.data.memory)) state.data.memory = [];
+  if (!Array.isArray(state.data.tasks)) state.data.tasks = [];
+  if (state.data.settings.agentMode == null) state.data.settings.agentMode = true;
+  if (!state.data.settings.voice) state.data.settings.voice = 'warm';
   if (!activeChat()) {
     if (state.data.chats.length) state.data.activeChatId = sortedChats()[0].id;
     else createChat(false);
@@ -481,6 +492,8 @@ function enterApp(username, guest) {
   $('userAvatar').textContent = (guest ? 'G' : username.charAt(0)).toUpperCase();
   $('accountSection').classList.toggle('hidden', !!guest);
   applySettingsToUI();
+  renderAgentPanel();
+  (state.data.tasks || []).forEach(function (t) { if (!t.done && t.due && t.due > Date.now()) scheduleReminder(t); });
   renderChatList(); renderMessages(); updateOffline();
   fetchModels();
   maybeOfferGuestMigration();
@@ -634,10 +647,23 @@ function messageHTML(msg, isLastAssistant) {
   if (msg.image) {
     imageHTML = '<p class="removed-note">Image generation has been removed from Muhib AI.</p>';
   }
+  var stepsHTML = '';
+  if (msg.steps && msg.steps.length) {
+    stepsHTML = '<div class="agent-steps">' + msg.steps.map(function (st) {
+      return '<div class="agent-step done"><span class="step-check">' + SVG.check + '</span>' + esc(st) + '</div>';
+    }).join('') + '</div>';
+  }
+  var attachHTML = '';
+  if (msg.attachments && msg.attachments.length) {
+    attachHTML = '<div class="attach-list">' + msg.attachments.map(function (a) {
+      if (a.kind === 'image' && a.preview) return '<figure class="attach-img"><img src="' + a.preview + '" alt="' + esc(a.name) + '"><figcaption>' + esc(a.name) + '</figcaption></figure>';
+      return '<span class="attach-chip">' + FILE_ICON + esc(a.name) + '</span>';
+    }).join('') + '</div>';
+  }
   var artifacts = msg.role === 'assistant' ? extractArtifacts(msg.content) : [];
   var artifactHTML = registerArtifacts(msg.id, artifacts);
   return '<div class="msg-avatar">' + (msg.role === 'user' ? 'You'.charAt(0) : SVG.logo) + '</div>' +
-    '<div class="msg-bubble"><div class="msg-content">' + renderMarkdown(msg.content, artifacts.length > 0) + artifactHTML + imageHTML + '</div>' + extra +
+    '<div class="msg-bubble">' + stepsHTML + '<div class="msg-content">' + renderMarkdown(msg.content, artifacts.length > 0) + artifactHTML + attachHTML + imageHTML + '</div>' + extra +
     '<div class="msg-meta"><span>' + who + ' · ' + esc(fmtTime(msg.ts)) + '</span>' +
     '<span class="msg-actions">' + actions + '</span></div></div>';
 }
@@ -715,6 +741,10 @@ function applySettingsToUI() {
   $('personalitySelect').value = s.personality || 'friendly';
   $('themeSelect').value = s.theme || 'light';
   $('fontSelect').value = s.fontSize || 'medium';
+  if ($('voiceSelect')) $('voiceSelect').value = s.voice || 'warm';
+  if ($('callVoiceSelect')) $('callVoiceSelect').value = s.voice || 'warm';
+  if ($('agentModeSelect')) $('agentModeSelect').value = s.agentMode === false ? 'off' : 'on';
+  updateAgentToggle();
 }
 var AI_MODES = [
   { id: 'auto', name: 'Auto (Recommended)', note: 'Muhib AI automatically uses the fastest available option.' },
@@ -743,10 +773,14 @@ function setGenerating(on) {
   $('sendBtn').classList.toggle('hidden', on);
   $('stopBtn').classList.toggle('hidden', !on);
 }
-function buildApiMessages(chat) {
-  var msgs = [{ role: 'system', content: systemPrompt() }];
+function buildApiMessages(chat, extraContext) {
+  var msgs = [{ role: 'system', content: systemPrompt() + (extraContext ? '\n\n' + extraContext : '') }];
   chat.messages.filter(function (m) { return !m.failed && !m.rateLimited; }).slice(-12)
-    .forEach(function (m) { msgs.push({ role: m.role, content: String(m.content || '').slice(0, 4000) }); });
+    .forEach(function (m) {
+      var content = String(m.content || '').slice(0, 4000);
+      if (m.fileContext) content += '\n\n[Attached file content]\n' + String(m.fileContext).slice(0, 16000);
+      msgs.push({ role: m.role, content: content });
+    });
   return msgs;
 }
 function typewriter(row, msg, fullText, done) {
@@ -875,7 +909,8 @@ function completeReply(chat, result, statusRow, onAbortReady, roundsLeft) {
   });
 }
 function requestReply(chat) {
-  var instant = creatorAnswer(lastUserText(chat));
+  var userText = lastUserText(chat);
+  var instant = creatorAnswer(userText);
   if (instant) {
     var im = { id: uid(), role: 'assistant', content: '', ts: Date.now() };
     chat.messages.push(im); chat.updatedAt = Date.now(); autoTitle(chat); saveDataNow();
@@ -885,13 +920,66 @@ function requestReply(chat) {
     });
     return;
   }
-  var typingMsg = { id: uid(), role: 'assistant', content: '', ts: Date.now() };
+  /* Agent local tools first (memory, tasks, calculator, date...) */
+  if (agentOn()) {
+    var local = localAgentIntent(userText);
+    if (local) {
+      var lm = { id: uid(), role: 'assistant', content: '', ts: Date.now(), steps: local.steps };
+      chat.messages.push(lm); chat.updatedAt = Date.now(); autoTitle(chat); saveDataNow();
+      var lrow = appendRow(lm); setGenerating(true);
+      typewriter(lrow, lm, local.text, function () {
+        setGenerating(false); saveDataNow(); renderChatList(); renderMessages();
+      });
+      return;
+    }
+  }
+  var typingMsg = { id: uid(), role: 'assistant', content: '', ts: Date.now(), steps: [] };
   var row = appendRow(typingMsg);
-  row.querySelector('.msg-content').innerHTML = '<span class="typing"><span></span><span></span><span></span></span>';
   setGenerating(true);
-  callAI(chat, function (ctrl) { state.abort = ctrl; }).then(function (result) {
+  var steps = [];
+  var sources = [];
+  var extraContext = '';
+  var pipeline = Promise.resolve();
+  if (agentOn()) {
+    steps.push('Understanding your request');
+    renderStepsLive(row, [], 'Understanding your request…');
+    if (needsSearch(userText)) {
+      pipeline = pipeline.then(function () {
+        renderStepsLive(row, steps, 'Searching the web…');
+        return webSearch(userText).then(function (found) {
+          sources = found;
+          steps.push(found.length ? 'Searched the web (' + found.length + ' sources)' : 'Searched the web');
+          extraContext += searchContext(found);
+          if (!found.length) extraContext += '\nWeb search returned no results. Answer from your knowledge and say you could not verify live information.';
+        });
+      });
+    }
+    var lastMsg = chat.messages[chat.messages.length - 1];
+    if (lastMsg && lastMsg.fileContext) steps.push('Reading your attached file');
+    var prevFile = lastCodeFile(chat);
+    if (prevFile && wantsCodeEdit(userText) && userAskedCode(chat) === false) {
+      steps.push('Updating your file ' + prevFile.filename);
+      extraContext += '\nThe user wants a change to their existing file ' + prevFile.filename +
+        '. Give the COMPLETE updated file in one fenced code block with the file name.\n```' + prevFile.lang + '\n' +
+        prevFile.code.slice(0, 12000) + '\n```';
+    } else if (userAskedCode(chat)) {
+      steps.push('Writing complete code file');
+    }
+    if ((state.data.memory || []).length) steps.push('Using your saved memory');
+    if (userText.length > 220 || /\b(step by step|plan|phir|and then|first.*then)\b/i.test(userText))
+      steps.push('Planning the steps');
+  } else {
+    row.querySelector('.msg-content').innerHTML = '<span class="typing"><span></span><span></span><span></span></span>';
+  }
+  pipeline.then(function () {
+    if (agentOn()) renderStepsLive(row, steps, 'Writing your answer…');
+    var msgs = buildApiMessages(chat, extraContext);
+    return callAI(chat, function (ctrl) { state.abort = ctrl; }, msgs);
+  }).then(function (result) {
     return completeReply(chat, result, row, function (ctrl) { state.abort = ctrl; }, 3);
   }).then(function (text) {
+    if (sources.length && text.indexOf('**Sources:**') === -1) text += sourcesFooter(sources);
+    if (agentOn()) { steps.push('Done'); typingMsg.steps = steps; }
     chat.messages.push(typingMsg); chat.updatedAt = Date.now(); autoTitle(chat);
     typewriter(row, typingMsg, text, function () {
       setGenerating(false); saveDataNow(); renderChatList(); renderMessages();
@@ -938,9 +1026,17 @@ function startCountdown(msgId, seconds) {
 }
 function sendMessage(text) {
   text = String(text || '').trim();
+  if (!text && pendingAttachments.length) text = 'Please look at my attached file and help me with it.';
   if (!text || state.generating) return;
   var chat = activeChat() || createChat(false);
   var msg = { id: uid(), role: 'user', content: text, ts: Date.now() };
+  if (pendingAttachments.length) {
+    msg.attachments = pendingAttachments.map(function (a) {
+      return { name: a.name, kind: a.kind, size: a.size, preview: a.preview || null };
+    });
+    msg.fileContext = pendingAttachments.map(function (a) { return a.text || ''; }).join('\n\n');
+    pendingAttachments = []; renderAttachmentChips();
+  }
   chat.messages.push(msg); chat.updatedAt = Date.now(); autoTitle(chat);
   saveDataNow(); renderChatList();
   appendRow(msg);
@@ -1001,6 +1097,357 @@ function imageRefusal(text) {
   return 'Sorry, image generation is not available in Muhib AI. I can help with text, code and ideas instead.';
 }
 
+
+/* ---------- Agent tools: memory, tasks, calculator, search, files ---------- */
+var pendingAttachments = [];
+function agentOn() { return state.data.settings.agentMode !== false; }
+function updateAgentToggle() {
+  var b = $('agentToggleBtn'); if (!b) return;
+  b.classList.toggle('active', agentOn());
+  b.setAttribute('aria-pressed', agentOn() ? 'true' : 'false');
+  var lbl = b.querySelector('span'); if (lbl) lbl.textContent = agentOn() ? 'Agent On' : 'Agent Off';
+}
+function isRomanUrdu(t) {
+  return /\b(bhai|kya|hai|hain|mujhe|mujhy|aap|tum|karo|kar|banao|batao|chahiye|nahi|nhi|hoon|mera|meri|yeh|ye|woh|wo|kab|kyun|kaise|kese|kitna|kitne|aaj|kal|abhi|phir|aur|or|lekin|theek|acha|shukriya|yaad|rakho|likho|samjhao)\b/i.test(String(t || ''));
+}
+function replyLang(t) {
+  if (/[\u0600-\u06FF]/.test(String(t || ''))) return 'ur-script';
+  if (isRomanUrdu(t)) return 'roman';
+  return 'en';
+}
+function localText(lang, en, roman, urdu) {
+  return lang === 'ur-script' ? urdu : lang === 'roman' ? roman : en;
+}
+
+/* Memory */
+function saveMemory(text) {
+  text = String(text || '').trim().replace(/\s+/g, ' ').slice(0, 300);
+  if (!text) return null;
+  if (!Array.isArray(state.data.memory)) state.data.memory = [];
+  var exists = state.data.memory.some(function (m) { return m.text.toLowerCase() === text.toLowerCase(); });
+  if (!exists) {
+    state.data.memory.push({ id: uid(), text: text, ts: Date.now() });
+    if (state.data.memory.length > 50) state.data.memory = state.data.memory.slice(-50);
+    saveDataNow();
+  }
+  return text;
+}
+function deleteMemory(id) {
+  state.data.memory = (state.data.memory || []).filter(function (m) { return m.id !== id; });
+  saveDataNow(); renderAgentPanel();
+}
+
+/* Tasks & reminders */
+function addTask(text, dueMs) {
+  text = String(text || '').trim().slice(0, 200);
+  if (!text) return null;
+  if (!Array.isArray(state.data.tasks)) state.data.tasks = [];
+  var task = { id: uid(), text: text, done: false, ts: Date.now(), due: dueMs || null };
+  state.data.tasks.push(task); saveDataNow(); renderAgentPanel();
+  if (dueMs && dueMs > Date.now()) scheduleReminder(task);
+  return task;
+}
+function scheduleReminder(task) {
+  var wait = Math.min(task.due - Date.now(), 2147483000);
+  if (wait <= 0) return;
+  setTimeout(function () {
+    toast('Reminder: ' + task.text);
+    if (window.Notification && Notification.permission === 'granted') {
+      try { new Notification('Muhib AI Reminder', { body: task.text }); } catch (e) {}
+    }
+  }, wait);
+}
+function renderAgentPanel() {
+  var tl = $('taskList'), ml = $('memoryList');
+  if (tl) {
+    var tasks = state.data.tasks || [];
+    tl.innerHTML = tasks.length ? tasks.slice().reverse().map(function (t) {
+      return '<div class="panel-item' + (t.done ? ' done' : '') + '">' +
+        '<label><input type="checkbox" data-task-toggle="' + t.id + '"' + (t.done ? ' checked' : '') + '> <span>' + esc(t.text) + '</span></label>' +
+        (t.due && !t.done ? '<small>' + esc(new Date(t.due).toLocaleString()) + '</small>' : '') +
+        '<button class="mini-btn" type="button" data-task-delete="' + t.id + '" aria-label="Delete task">' + SVG.trash + '</button></div>';
+    }).join('') : '<p class="small-note">No tasks yet. Ask Muhib AI: "Add task buy milk" or "Remind me in 10 minutes to drink water".</p>';
+  }
+  if (ml) {
+    var mem = state.data.memory || [];
+    ml.innerHTML = mem.length ? mem.slice().reverse().map(function (m) {
+      return '<div class="panel-item"><span>' + esc(m.text) + '</span>' +
+        '<button class="mini-btn" type="button" data-memory-delete="' + m.id + '" aria-label="Delete memory">' + SVG.trash + '</button></div>';
+    }).join('') : '<p class="small-note">Nothing remembered yet. Say "Remember that my name is ..." and Muhib AI will keep it here.</p>';
+  }
+}
+
+/* Calculator + units (safe, local) */
+function safeCalc(expr) {
+  var e = String(expr || '').replace(/,/g, '').replace(/×/g, '*').replace(/÷/g, '/')
+    .replace(/\^/g, '**').replace(/(\d+(?:\.\d+)?)\s*%/g, '($1/100)');
+  if (!/^[\d\s+\-*/().%*]+$/.test(e) || !/\d/.test(e) || !/[+\-*/]/.test(e)) return null;
+  try {
+    var val = Function('"use strict"; return (' + e + ');')();
+    if (typeof val !== 'number' || !isFinite(val)) return null;
+    return Math.round(val * 1e10) / 1e10;
+  } catch (err) { return null; }
+}
+var UNIT_CONV = {
+  'km->miles': 0.621371, 'miles->km': 1.60934, 'kg->pounds': 2.20462, 'pounds->kg': 0.453592,
+  'meters->feet': 3.28084, 'feet->meters': 0.3048, 'cm->inches': 0.393701, 'inches->cm': 2.54,
+  'liters->gallons': 0.219969, 'gallons->liters': 4.54609, 'grams->ounces': 0.035274, 'ounces->grams': 28.3495
+};
+function unitConvert(text) {
+  var m = String(text || '').toLowerCase().match(/(-?\d+(?:\.\d+)?)\s*(km|kilometers?|miles?|kg|kilograms?|pounds?|lbs?|meters?|metres?|feet|ft|cm|inches|inch|liters?|litres?|gallons?|grams?|ounces?|oz)\s+(?:to|in|mein|me)\s+(km|kilometers?|miles?|kg|kilograms?|pounds?|lbs?|meters?|metres?|feet|ft|cm|inches|inch|liters?|litres?|gallons?|grams?|ounces?|oz)\b/);
+  if (!m) return null;
+  function norm(u) {
+    if (/^km|kilometer/.test(u)) return 'km';
+    if (/^mile/.test(u)) return 'miles';
+    if (/^kg|kilogram/.test(u)) return 'kg';
+    if (/^pound|^lb/.test(u)) return 'pounds';
+    if (/^meter|^metre/.test(u)) return 'meters';
+    if (/^feet|^ft/.test(u)) return 'feet';
+    if (/^cm/.test(u)) return 'cm';
+    if (/^inch/.test(u)) return 'inches';
+    if (/^liter|^litre/.test(u)) return 'liters';
+    if (/^gallon/.test(u)) return 'gallons';
+    if (/^gram/.test(u)) return 'grams';
+    return 'ounces';
+  }
+  var from = norm(m[2]), to = norm(m[3]);
+  if (from === to) return m[1] + ' ' + from + ' = ' + m[1] + ' ' + to;
+  var factor = UNIT_CONV[from + '->' + to];
+  if (!factor) return null;
+  var result = Math.round(parseFloat(m[1]) * factor * 10000) / 10000;
+  return m[1] + ' ' + from + ' = ' + result + ' ' + to;
+}
+function celsiusFahrenheit(text) {
+  var m = String(text || '').match(/(-?\d+(?:\.\d+)?)\s*(?:°\s*)?(celsius|fahrenheit|c|f)\s+(?:to|in)\s+(celsius|fahrenheit|c|f)\b/i);
+  if (!m) return null;
+  var v = parseFloat(m[1]), from = m[2].toLowerCase().charAt(0), to = m[3].toLowerCase().charAt(0);
+  if (from === to) return v + '°' + from.toUpperCase();
+  var r = from === 'c' ? v * 9 / 5 + 32 : (v - 32) * 5 / 9;
+  return v + '°' + from.toUpperCase() + ' = ' + (Math.round(r * 100) / 100) + '°' + to.toUpperCase();
+}
+
+/* Local agent intents — instant, no API needed. Returns {text, steps} or null. */
+function localAgentIntent(text) {
+  var t = String(text || '').trim();
+  var lang = replyLang(t);
+  var m;
+  /* Remember */
+  m = t.match(/^(?:please\s+)?remember(?:\s+that)?\s+(.+)$/i) ||
+      t.match(/^(?:yaad\s+rakho|yaad\s+rakhna|note\s+kar\s+lo|note\s+karo)(?:\s+ke)?\s+(.+)$/i) ||
+      t.match(/^(.+?)\s+yaad\s+rakho\.?$/i);
+  if (m && !/^(what|kya)\b/i.test(t)) {
+    var saved = saveMemory(m[1].replace(/\.$/, ''));
+    if (saved) return { steps: ['Saved to memory'], text: localText(lang,
+      'Done. I will remember: ' + saved,
+      'Ho gaya Boss. Yaad rakh liya: ' + saved,
+      'ہو گیا۔ یاد رکھ لیا: ' + saved) };
+  }
+  /* Recall memory */
+  if (/\b(what do you remember|what have you remembered|meri memory|kya yaad hai|tumhein kya yaad|aap ko kya yaad)\b/i.test(t)) {
+    var mem = state.data.memory || [];
+    return { steps: ['Checked memory'], text: mem.length
+      ? localText(lang, 'Here is what I remember about you:\n', 'Boss, mujhe ye yaad hai:\n', 'مجھے یہ یاد ہے:\n') +
+        mem.map(function (x, i) { return (i + 1) + '. ' + x.text; }).join('\n')
+      : localText(lang, 'I have not saved any memory yet. Say "Remember that ..." and I will keep it.',
+          'Abhi kuch yaad nahi rakha. "Yaad rakho ke ..." kahen, main save kar loon ga.',
+          'ابھی کچھ یاد نہیں رکھا۔') };
+  }
+  /* Forget */
+  if (/\b(forget everything|clear memory|memory clear|sab bhool jao|sari memory delete)\b/i.test(t)) {
+    state.data.memory = []; saveDataNow(); renderAgentPanel();
+    return { steps: ['Cleared memory'], text: localText(lang, 'Done. All saved memory is cleared.', 'Ho gaya Boss, sari memory clear kar di.', 'ہو گیا، ساری یادداشت صاف کر دی۔') };
+  }
+  /* Reminder with time */
+  m = t.match(/remind me (?:in|after)\s+(\d+)\s*(minutes?|mins?|hours?|hrs?|seconds?|secs?)\s+(?:to\s+)?(.+)$/i) ||
+      t.match(/(\d+)\s*(minutes?|mins?|hours?|ghantay|ghante)\s+(?:baad|bad)\s+(?:yaad\s+dilana|reminder)\s*(?:ke\s+)?(.+)$/i);
+  if (m) {
+    var n = parseInt(m[1], 10), unit = m[2].toLowerCase();
+    var ms = n * (/hour|ghant/.test(unit) ? 3600000 : /sec/.test(unit) ? 1000 : 60000);
+    var task = addTask(m[3].replace(/\.$/, ''), Date.now() + ms);
+    if (window.Notification && Notification.permission === 'default') {
+      try { Notification.requestPermission(); } catch (e) {}
+    }
+    return { steps: ['Created reminder', 'Added to tasks'], text: localText(lang,
+      'Done. I will remind you in ' + n + ' ' + unit + ': ' + task.text,
+      'Ho gaya Boss. ' + n + ' ' + unit + ' baad yaad dila doon ga: ' + task.text,
+      'ہو گیا۔ یاد دلا دوں گا: ' + task.text) };
+  }
+  /* Add task */
+  m = t.match(/^(?:add\s+(?:a\s+)?task|new\s+task|task\s+banao|task\s+add\s+karo)\s*[:\-]?\s*(.+)$/i) ||
+      t.match(/^remind me to\s+(.+)$/i);
+  if (m) {
+    var tk = addTask(m[1].replace(/\.$/, ''));
+    return { steps: ['Added to tasks'], text: localText(lang,
+      'Task added: ' + tk.text + '. Open Tasks & Memory to see your list.',
+      'Task add ho gaya Boss: ' + tk.text,
+      'ٹاسک شامل ہو گیا: ' + tk.text) };
+  }
+  /* List tasks */
+  if (/\b(show|list|mere|my)\b.*\btasks?\b/i.test(t) || /\btasks?\s+(dikhao|batao|list)\b/i.test(t)) {
+    var tasks = (state.data.tasks || []).filter(function (x) { return !x.done; });
+    return { steps: ['Checked tasks'], text: tasks.length
+      ? localText(lang, 'Your pending tasks:\n', 'Boss, aap ke pending tasks:\n', 'آپ کے ٹاسک:\n') +
+        tasks.map(function (x, i) { return (i + 1) + '. ' + x.text; }).join('\n')
+      : localText(lang, 'You have no pending tasks. Well done!', 'Boss, koi pending task nahi hai.', 'کوئی ٹاسک باقی نہیں۔') };
+  }
+  /* Date / time */
+  if (/\b(what(?:'s| is) (?:the )?(?:date|day|time)|aaj (?:ki )?(?:date|tareekh)|abhi (?:kya )?time|time kya|date kya)\b/i.test(t)) {
+    var now = new Date();
+    return { steps: ['Checked date and time'], text: localText(lang,
+      'It is ' + now.toLocaleString([], { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit' }) + '.',
+      'Boss, aaj ' + now.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) + ' hai, time ' + now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) + ' hai.',
+      'آج ' + now.toLocaleDateString() + ' ہے۔') };
+  }
+  /* Unit / temperature */
+  var conv = unitConvert(t) || celsiusFahrenheit(t);
+  if (conv) return { steps: ['Converted units'], text: conv };
+  /* Calculator */
+  m = t.match(/(?:calculate|calc|compute|hisab karo|hisaab karo)\s*[:\-]?\s*([\d\s+\-*/().%×÷^,]+)/i);
+  var expr = m ? m[1] : (/^[\d\s+\-*/().%×÷^,]+[=?]?$/.test(t) ? t.replace(/[=?]\s*$/, '') : null);
+  if (expr) {
+    var val = safeCalc(expr);
+    if (val !== null) return { steps: ['Calculated'], text: expr.trim() + ' = ' + val };
+  }
+  return null;
+}
+
+/* Web search tool (free, keyless, CORS-open) */
+function needsSearch(text) {
+  var t = String(text || '').toLowerCase();
+  return /\b(search|look up|lookup|find online|latest|news|today|current|currently|price|rate|weather|score|who won|breaking|headline|aaj ki|khabar|taza|abhi ka|dollar|gold price|petrol|cricket score)\b/.test(t) ||
+    /\b(who is the (?:current|new)|when (?:is|was|did)|what happened)\b/.test(t);
+}
+function fetchJSON(url, timeoutMs) {
+  var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  var timer = setTimeout(function () { if (ctrl) { try { ctrl.abort(); } catch (e) {} } }, timeoutMs || 9000);
+  var opts = {}; if (ctrl) opts.signal = ctrl.signal;
+  return fetch(url, opts).then(function (r) {
+    clearTimeout(timer);
+    if (!r.ok) throw new Error('http ' + r.status);
+    return r.json();
+  }).catch(function (e) { clearTimeout(timer); throw e; });
+}
+function stripTags(s) {
+  return String(s || '').replace(/<[^>]*>/g, '').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+}
+function webSearch(query) {
+  var q = encodeURIComponent(query);
+  var sources = [];
+  var ddg = fetchJSON('https://api.duckduckgo.com/?q=' + q + '&format=json&no_html=1&skip_disambig=1', 9000)
+    .then(function (d) {
+      if (d.AbstractText) sources.push({ title: d.Heading || query, url: d.AbstractURL || 'https://duckduckgo.com/?q=' + q, snippet: d.AbstractText });
+      (d.RelatedTopics || []).slice(0, 4).forEach(function (r) {
+        if (r.Text && r.FirstURL) sources.push({ title: r.Text.split(' - ')[0].slice(0, 80), url: r.FirstURL, snippet: r.Text });
+      });
+    }).catch(function () {});
+  var wiki = fetchJSON('https://en.wikipedia.org/w/api.php?action=query&list=search&srlimit=4&srsearch=' + q + '&format=json&origin=*', 9000)
+    .then(function (d) {
+      ((d.query && d.query.search) || []).forEach(function (r) {
+        sources.push({ title: r.title, url: 'https://en.wikipedia.org/wiki/' + encodeURIComponent(r.title.replace(/ /g, '_')), snippet: stripTags(r.snippet) });
+      });
+    }).catch(function () {});
+  return Promise.all([ddg, wiki]).then(function () {
+    var seen = {}, out = [];
+    sources.forEach(function (s) {
+      if (!s.snippet || seen[s.url]) return;
+      seen[s.url] = 1; out.push(s);
+    });
+    return out.slice(0, 6);
+  });
+}
+function searchContext(sources) {
+  if (!sources.length) return '';
+  return 'WEB SEARCH RESULTS (answer from these, cite as [1], [2]...):\n' + sources.map(function (s, i) {
+    return '[' + (i + 1) + '] ' + s.title + ' — ' + s.snippet + ' (' + s.url + ')';
+  }).join('\n');
+}
+function sourcesFooter(sources) {
+  if (!sources.length) return '';
+  return '\n\n**Sources:**\n' + sources.map(function (s, i) {
+    return (i + 1) + '. [' + s.title + '](' + s.url + ')';
+  }).join('\n');
+}
+
+/* Last code file in chat (code agent iteration) */
+function lastCodeFile(chat) {
+  for (var i = chat.messages.length - 1; i >= 0; i--) {
+    if (chat.messages[i].role !== 'assistant') continue;
+    var arts = extractArtifacts(chat.messages[i].content);
+    if (arts.length) return arts[arts.length - 1];
+  }
+  return null;
+}
+function wantsCodeEdit(text) {
+  return /\b(fix|improve|change|update|add|remove|make it|is mein|isme|theek karo|badlo|behtar)\b/i.test(String(text || ''));
+}
+
+/* Agent steps live UI */
+function renderStepsLive(row, steps, activeLabel) {
+  var el = row.querySelector('.msg-content'); if (!el) return;
+  var html = '<div class="agent-steps">' + steps.map(function (st) {
+    return '<div class="agent-step done"><span class="step-check">' + SVG.check + '</span>' + esc(st) + '</div>';
+  }).join('');
+  if (activeLabel) html += '<div class="agent-step active"><span class="step-spin"></span>' + esc(activeLabel) + '</div>';
+  html += '</div>';
+  el.innerHTML = html;
+  scrollToBottom();
+}
+
+/* ---------- File upload (text/code read into context, image shown + basic local info) ---------- */
+function renderAttachmentChips() {
+  var box = $('attachmentChips'); if (!box) return;
+  box.innerHTML = pendingAttachments.map(function (a, i) {
+    return '<span class="attach-chip">' + (a.kind === 'image' && a.preview ? '<img src="' + a.preview + '" alt="">' : FILE_ICON) +
+      esc(a.name) + '<button type="button" class="attach-remove" data-attach-remove="' + i + '" aria-label="Remove attachment">×</button></span>';
+  }).join('');
+  box.classList.toggle('hidden', !pendingAttachments.length);
+}
+function handleFiles(fileList) {
+  Array.prototype.slice.call(fileList || []).slice(0, 4).forEach(function (file) {
+    if (file.size > 8 * 1024 * 1024) { toast(file.name + ' is too large (max 8 MB).'); return; }
+    if (/^image\//.test(file.type)) {
+      var reader = new FileReader();
+      reader.onload = function () {
+        var img = new Image();
+        img.onload = function () {
+          var scale = Math.min(1, 512 / Math.max(img.width, img.height));
+          var canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          var ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          var preview = canvas.toDataURL('image/jpeg', 0.72);
+          var info = 'Image file: ' + file.name + ', ' + img.width + 'x' + img.height + ' pixels.';
+          try {
+            var data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+            var r = 0, g = 0, b = 0, n = 0;
+            for (var i = 0; i < data.length; i += 40) { r += data[i]; g += data[i + 1]; b += data[i + 2]; n++; }
+            if (n) info += ' Average color RGB(' + Math.round(r / n) + ',' + Math.round(g / n) + ',' + Math.round(b / n) + ').';
+          } catch (e) {}
+          info += ' Note: Muhib AI cannot see image details yet, only this basic file information. Tell the user honestly if they ask what is in the image.';
+          pendingAttachments.push({ name: file.name, kind: 'image', size: file.size, preview: preview, text: info });
+          renderAttachmentChips();
+          toast('Image attached: ' + file.name);
+        };
+        img.src = String(reader.result);
+      };
+      reader.readAsDataURL(file);
+      return;
+    }
+    var textReader = new FileReader();
+    textReader.onload = function () {
+      var text = String(textReader.result || '');
+      if (text.indexOf('\u0000') !== -1) { toast(file.name + ' is not a readable text file.'); return; }
+      pendingAttachments.push({ name: file.name, kind: 'file', size: file.size,
+        text: 'File: ' + file.name + '\n' + text.slice(0, 16000) });
+      renderAttachmentChips();
+      toast('File attached: ' + file.name);
+    };
+    textReader.onerror = function () { toast('Could not read ' + file.name); };
+    textReader.readAsText(file);
+  });
+}
+
 /* ---------- Live voice call ---------- */
 var callState = { active: false, muted: false, speaker: true, lang: 'en-US', recog: null,
   busy: false, listening: false, speaking: false, session: 0, timer: null, startedAt: 0,
@@ -1053,6 +1500,149 @@ function pickVoice(lang) {
 if (window.speechSynthesis && window.speechSynthesis.addEventListener) {
   try { window.speechSynthesis.addEventListener('voiceschanged', function () {}); } catch (e) {}
 }
+
+/* ---------- Real AI voice (natural neural voice, browser voice only as fallback) ---------- */
+var AI_VOICES = {
+  warm:    { label: 'Muhib AI Warm (Female)', code: 'af_heart' },
+  male:    { label: 'Muhib AI Deep (Male)', code: 'am_michael' },
+  british: { label: 'Muhib AI British (Female)', code: 'bf_emma' },
+  urdu:    { label: 'Muhib AI Urdu', code: 'ur' }
+};
+var voiceState = { token: 0, audio: null, speaking: false };
+function cleanSpeechText(text) {
+  return String(text || '')
+    .replace(/```[\s\S]*?```/g, ' code file ')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/[#>*`_|\[\]()]/g, ' ')
+    .replace(/\s+/g, ' ').trim();
+}
+function speechChunks(text, maxLen) {
+  var clean = cleanSpeechText(text).slice(0, 1400);
+  if (!clean) return [];
+  var parts = clean.match(/[^.!?؟۔]+[.!?؟۔]*/g) || [clean];
+  var chunks = [], cur = '';
+  parts.forEach(function (part) {
+    part = part.trim(); if (!part) return;
+    while (part.length > maxLen) {
+      if (cur) { chunks.push(cur); cur = ''; }
+      chunks.push(part.slice(0, maxLen)); part = part.slice(maxLen);
+    }
+    if ((cur + ' ' + part).trim().length > maxLen) { if (cur) chunks.push(cur); cur = part; }
+    else cur = (cur + ' ' + part).trim();
+  });
+  if (cur) chunks.push(cur);
+  return chunks;
+}
+function wantsUrduVoice(text, lang) {
+  if (state.data.settings.voice === 'urdu') return true;
+  if (lang === 'ur-PK') return true;
+  if (/[\u0600-\u06FF]/.test(String(text || ''))) return true;
+  return isRomanUrdu(text);
+}
+/* Natural neural voice service (free, keyless). Returns an audio URL. */
+function neuralVoiceURL(text, voiceCode) {
+  var base = 'https://pendrokar-kokoro-tts.hf.space';
+  var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  var timer = setTimeout(function () { if (ctrl) { try { ctrl.abort(); } catch (e) {} } }, 20000);
+  var opts = { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ data: [text, voiceCode, 1] }) };
+  if (ctrl) opts.signal = ctrl.signal;
+  return fetch(base + '/gradio_api/call/predict', opts).then(function (r) {
+    if (!r.ok) throw new Error('voice http ' + r.status);
+    return r.json();
+  }).then(function (j) {
+    if (!j.event_id) throw new Error('voice no event');
+    return fetch(base + '/gradio_api/call/predict/' + j.event_id, ctrl ? { signal: ctrl.signal } : {});
+  }).then(function (r) { return r.text(); }).then(function (txt) {
+    clearTimeout(timer);
+    var m = txt.match(/"url":\s*"([^"]+)"/);
+    if (!m) throw new Error('voice failed');
+    return m[1];
+  }).catch(function (e) { clearTimeout(timer); throw e; });
+}
+function urduVoiceURL(text) {
+  var gender = state.data.settings.voice === 'male' ? 'male' : 'female';
+  return 'https://code.responsivevoice.org/getvoice.php?t=' + encodeURIComponent(text) +
+    '&tl=ur-PK&pitch=0.5&rate=0.5&vol=1&gender=' + gender;
+}
+function englishFallbackVoiceURL(text) {
+  var gender = state.data.settings.voice === 'male' ? 'male' : 'female';
+  return 'https://code.responsivevoice.org/getvoice.php?t=' + encodeURIComponent(text) +
+    '&tl=en-US&pitch=0.5&rate=0.5&vol=1&gender=' + gender;
+}
+function playAudioURL(url, token) {
+  return new Promise(function (resolve, reject) {
+    if (token !== voiceState.token) { resolve(false); return; }
+    var audio = new Audio(url);
+    voiceState.audio = audio;
+    var done = false;
+    function finish(ok) { if (!done) { done = true; resolve(ok); } }
+    audio.onended = function () { finish(true); };
+    audio.onerror = function () { if (!done) { done = true; reject(new Error('audio error')); } };
+    var p = audio.play();
+    if (p && p.catch) p.catch(function (e) { if (!done) { done = true; reject(e); } });
+    setTimeout(function () { finish(true); }, 60000);
+  });
+}
+function stopAIVoice() {
+  voiceState.token++;
+  voiceState.speaking = false;
+  if (voiceState.audio) {
+    try { voiceState.audio.pause(); voiceState.audio.removeAttribute('src'); voiceState.audio.load(); } catch (e) {}
+    voiceState.audio = null;
+  }
+  if (window.speechSynthesis) window.speechSynthesis.cancel();
+}
+/* Speak with real AI voice. Falls back silently: Urdu voice -> browser voice. */
+function aiSpeak(text, lang, done) {
+  var token = ++voiceState.token;
+  var finished = false;
+  function finish() {
+    if (finished) return; finished = true;
+    if (token === voiceState.token) voiceState.speaking = false;
+    if (done) done();
+  }
+  var urdu = wantsUrduVoice(text, lang);
+  var chunks = speechChunks(text, urdu ? 170 : 260);
+  if (!chunks.length) { finish(); return; }
+  voiceState.speaking = true;
+  var voiceCode = (AI_VOICES[state.data.settings.voice] || AI_VOICES.warm).code;
+  function speakChunk(i) {
+    if (token !== voiceState.token || i >= chunks.length) { finish(); return; }
+    var chunk = chunks[i];
+    var next = function () { speakChunk(i + 1); };
+    if (urdu) {
+      playAudioURL(urduVoiceURL(chunk), token).then(next).catch(function () {
+        if (token === voiceState.token) browserSpeak(chunk, 'ur-PK', next); else finish();
+      });
+      return;
+    }
+    neuralVoiceURL(chunk, voiceCode === 'ur' ? 'af_heart' : voiceCode).then(function (url) {
+      if (token !== voiceState.token) { finish(); return; }
+      return playAudioURL(url, token);
+    }).then(next).catch(function () {
+      if (token !== voiceState.token) { finish(); return; }
+      playAudioURL(englishFallbackVoiceURL(chunk), token).then(next).catch(function () {
+        if (token === voiceState.token) browserSpeak(chunk, 'en-US', next); else finish();
+      });
+    });
+  }
+  speakChunk(0);
+}
+function browserSpeak(text, lang, done) {
+  if (!window.speechSynthesis) { if (done) done(); return; }
+  var u = new SpeechSynthesisUtterance(text);
+  u.lang = lang || 'en-US';
+  var voice = pickVoice(u.lang);
+  if (voice) u.voice = voice;
+  u.rate = 1.02;
+  var finished = false;
+  function finish() { if (!finished) { finished = true; if (done) done(); } }
+  u.onend = finish; u.onerror = finish;
+  window.speechSynthesis.speak(u);
+  setTimeout(finish, Math.min(30000, 3000 + text.length * 95));
+}
+
 function callSpeak(text, done) {
   var finished = false;
   function finish() {
@@ -1061,27 +1651,17 @@ function callSpeak(text, done) {
     if (done) done();
   }
   if (!callState.active) { finish(); return; }
-  if (!callState.speaker || !window.speechSynthesis) { finish(); return; }
+  if (!callState.speaker) { finish(); return; }
   stopRecognition();
-  window.speechSynthesis.cancel();
-  var clean = String(text).replace(/```[\s\S]*?```/g, ' code block ').replace(/[#>*`_|\[\]()]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 900);
-  if (!clean) { finish(); return; }
-  var u = new SpeechSynthesisUtterance(clean);
-  u.lang = /[\u0600-\u06FF]/.test(clean) || callState.lang === 'ur-PK' ? 'ur-PK' : 'en-US';
-  var voice = pickVoice(u.lang);
-  if (voice) u.voice = voice;
-  u.rate = 1.02;
-  u.onend = finish;
-  u.onerror = finish;
   callState.speaking = true;
-  callStatus('Speaking…', 'speaking');
-  window.speechSynthesis.speak(u);
-  /* Some browsers never fire onend — never let the call get stuck. */
-  var guardMs = Math.min(30000, 2500 + clean.length * 90);
-  setTimeout(function () {
-    if (!finished && window.speechSynthesis && !window.speechSynthesis.speaking) finish();
-  }, guardMs);
-  setTimeout(finish, guardMs + 8000);
+  callStatus('Speaking… tap Interrupt to talk', 'speaking');
+  aiSpeak(text, callState.lang, finish);
+}
+function interruptCall() {
+  if (!callState.active) return;
+  stopAIVoice();
+  callState.speaking = false;
+  if (!callState.muted && !callState.busy) callListen();
 }
 function stopRecognition() {
   clearTimeout(callState.silenceTimer);
@@ -1197,9 +1777,22 @@ function callHandleUser(text) {
   var instant = creatorAnswer(text);
   if (instant) { callReply(chat, instant); return; }
   if (detectImageRequest(text)) { callReply(chat, imageRefusal(text)); return; }
+  if (agentOn()) {
+    var local = localAgentIntent(text);
+    if (local) { callReply(chat, local.text.replace(/\n/g, '. ')); return; }
+  }
   callState.busy = true;
   callStatus('Thinking…', 'thinking');
-  callAI(chat, function (ctrl) { state.abort = ctrl; }).then(function (result) {
+  var extra = 'VOICE CALL: You are talking live with the user. Reply like a real conversation: short, natural, 1 to 3 sentences maximum. No markdown, no lists, no code unless the user clearly asks for code. Same language as the user (English or Roman Urdu).';
+  var pipeline = Promise.resolve();
+  if (agentOn() && needsSearch(text)) {
+    callStatus('Searching…', 'thinking');
+    pipeline = webSearch(text).then(function (found) { extra += '\n' + searchContext(found); });
+  }
+  pipeline.then(function () {
+    var msgs = buildApiMessages(chat, extra);
+    return callAI(chat, function (ctrl) { state.abort = ctrl; }, msgs);
+  }).then(function (result) {
     callState.busy = false;
     if (callState.active) callReply(chat, result.text);
   }).catch(function () {
@@ -1237,8 +1830,9 @@ function beginCallConversation() {
     ? 'Assalamualaikum! Main Muhib AI hoon. Aap boliye, main sun raha hoon.'
     : 'Hello! I am Muhib AI. Go ahead, I am listening.';
   callTranscript('ai', greet);
+  callStatus('Connecting voice…', 'thinking');
   callSpeak(greet, function () { if (callState.active && !callState.muted) callListen(); });
-  if (!window.speechSynthesis || !callState.speaker) callListen();
+  if (!callState.speaker) callListen();
 }
 function startCall() {
   var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -1276,7 +1870,7 @@ function endCall() {
   clearInterval(callState.timer);
   clearCallInterim();
   stopRecognition();
-  if (window.speechSynthesis) window.speechSynthesis.cancel();
+  stopAIVoice();
   $('callOverlay').classList.add('hidden');
   toast('Call ended.');
 }
@@ -1315,6 +1909,7 @@ function importBackup(file) {
         c.createdAt = c.createdAt || Date.now(); c.pinned = !!c.pinned;
       });
       state.data = { chats: data.chats, activeChatId: data.activeChatId || (data.chats[0] && data.chats[0].id) || null,
+        memory: Array.isArray(data.memory) ? data.memory : [], tasks: Array.isArray(data.tasks) ? data.tasks : [],
         settings: Object.assign(defaultData().settings, data.settings || {}) };
       if (!activeChat()) { if (state.data.chats.length) state.data.activeChatId = sortedChats()[0].id; else createChat(false); }
       saveDataNow(); applySettingsToUI(); renderChatList(); renderMessages();
@@ -1381,11 +1976,8 @@ function setupVoice() {
   });
 }
 function speak(text) {
-  if (!window.speechSynthesis) { toast('Read-aloud is not supported in this browser.'); return; }
-  window.speechSynthesis.cancel();
-  var clean = String(text).replace(/[#>*`_|\[\]()]/g, ' ').replace(/\s+/g, ' ').slice(0, 1200);
-  var u = new SpeechSynthesisUtterance(clean);
-  window.speechSynthesis.speak(u);
+  toast('Playing in Muhib AI voice…');
+  aiSpeak(text, replyLang(text) === 'en' ? 'en-US' : 'ur-PK', function () {});
 }
 
 /* ---------- Composer / misc UI ---------- */
@@ -1396,7 +1988,7 @@ function autoGrow() {
 function updateCharCount() { $('charCount').textContent = $('composer').value.length + ' / 8000'; }
 function submitComposer() {
   var text = $('composer').value;
-  if (!text.trim()) return;
+  if (!text.trim() && !pendingAttachments.length) return;
   $('composer').value = ''; autoGrow(); updateCharCount();
   sendMessage(text);
 }
@@ -1448,8 +2040,8 @@ function bindEvents() {
   });
   $('callSpeakerBtn').addEventListener('click', function () {
     callState.speaker = !callState.speaker; updateCallButtons();
-    if (!callState.speaker && window.speechSynthesis) {
-      window.speechSynthesis.cancel();
+    if (!callState.speaker) {
+      stopAIVoice();
       callState.speaking = false;
       if (callState.active && !callState.muted && !callState.busy) callListen();
     }
@@ -1550,11 +2142,15 @@ function bindEvents() {
     state.data.settings.personality = $('personalitySelect').value;
     state.data.settings.theme = $('themeSelect').value;
     state.data.settings.fontSize = $('fontSelect').value;
+    if ($('voiceSelect')) state.data.settings.voice = $('voiceSelect').value;
+    if ($('agentModeSelect')) state.data.settings.agentMode = $('agentModeSelect').value !== 'off';
+    updateAgentToggle();
     document.body.setAttribute('data-theme', state.data.settings.theme);
     document.body.setAttribute('data-font', state.data.settings.fontSize);
     saveData();
   }
-  ['providerSelect', 'tempRange', 'personalitySelect', 'themeSelect', 'fontSelect'].forEach(function (id) {
+  ['providerSelect', 'tempRange', 'personalitySelect', 'themeSelect', 'fontSelect', 'voiceSelect', 'agentModeSelect'].forEach(function (id) {
+    if (!$(id)) return;
     $(id).addEventListener('change', settingChanged);
     $(id).addEventListener('input', settingChanged);
   });
@@ -1578,6 +2174,49 @@ function bindEvents() {
     if (cb) cb(val);
   });
   $('genericInput').addEventListener('keydown', function (ev) { if (ev.key === 'Enter') $('genericConfirm').click(); });
+
+  /* Agent UI */
+  if ($('agentToggleBtn')) $('agentToggleBtn').addEventListener('click', function () {
+    state.data.settings.agentMode = !agentOn();
+    updateAgentToggle(); saveData();
+    toast(agentOn() ? 'Agent mode on. Muhib AI will plan, search and use tools.' : 'Agent mode off. Simple chat.');
+  });
+  if ($('agentPanelBtn')) $('agentPanelBtn').addEventListener('click', function () {
+    renderAgentPanel(); $('agentModal').classList.remove('hidden');
+  });
+  if ($('agentModal')) $('agentModal').addEventListener('click', function (ev) {
+    if (ev.target === this) { this.classList.add('hidden'); return; }
+    var td = ev.target.closest ? ev.target.closest('[data-task-delete]') : null;
+    var md = ev.target.closest ? ev.target.closest('[data-memory-delete]') : null;
+    if (td) { state.data.tasks = (state.data.tasks || []).filter(function (t) { return t.id !== td.getAttribute('data-task-delete'); }); saveDataNow(); renderAgentPanel(); }
+    if (md) deleteMemory(md.getAttribute('data-memory-delete'));
+  });
+  if ($('agentModal')) $('agentModal').addEventListener('change', function (ev) {
+    var tg = ev.target.closest ? ev.target.closest('[data-task-toggle]') : null;
+    if (tg) {
+      (state.data.tasks || []).forEach(function (t) { if (t.id === tg.getAttribute('data-task-toggle')) t.done = tg.checked; });
+      saveDataNow(); renderAgentPanel();
+    }
+  });
+  if ($('addTaskBtn')) $('addTaskBtn').addEventListener('click', function () {
+    var v = $('newTaskInput').value.trim(); if (!v) return;
+    $('newTaskInput').value = ''; addTask(v); toast('Task added.');
+  });
+  if ($('attachBtn')) $('attachBtn').addEventListener('click', function () { $('fileInput').click(); });
+  if ($('fileInput')) $('fileInput').addEventListener('change', function () {
+    handleFiles(this.files); this.value = '';
+  });
+  if ($('attachmentChips')) $('attachmentChips').addEventListener('click', function (ev) {
+    var rm = ev.target.closest ? ev.target.closest('[data-attach-remove]') : null;
+    if (rm) { pendingAttachments.splice(Number(rm.getAttribute('data-attach-remove')), 1); renderAttachmentChips(); }
+  });
+  if ($('callInterruptBtn')) $('callInterruptBtn').addEventListener('click', interruptCall);
+  if ($('callAvatar')) $('callAvatar').addEventListener('click', function () { if (callState.speaking) interruptCall(); });
+  if ($('callVoiceSelect')) $('callVoiceSelect').addEventListener('change', function () {
+    state.data.settings.voice = this.value; saveData();
+    if ($('voiceSelect')) $('voiceSelect').value = this.value;
+    toast('Voice changed.');
+  });
 
   window.addEventListener('online', function () { updateOffline(); toast('Back online.'); });
   window.addEventListener('offline', updateOffline);
@@ -1610,6 +2249,21 @@ window.MuhibAI = {
   previewDocument: previewDocument,
   highlightCode: highlightCode,
   callState: callState,
+  localAgentIntent: localAgentIntent,
+  needsSearch: needsSearch,
+  webSearch: webSearch,
+  safeCalc: safeCalc,
+  unitConvert: unitConvert,
+  saveMemory: saveMemory,
+  addTask: addTask,
+  aiSpeak: aiSpeak,
+  stopAIVoice: stopAIVoice,
+  speechChunks: speechChunks,
+  wantsUrduVoice: wantsUrduVoice,
+  neuralVoiceURL: neuralVoiceURL,
+  renderAgentPanel: renderAgentPanel,
+  handleFiles: handleFiles,
+  getAttachments: function () { return pendingAttachments; },
   startCall: startCall,
   endCall: endCall
 };
