@@ -452,7 +452,7 @@ function systemPrompt() {
   var mem = (state.data.memory || []).slice(-30);
   if (mem.length) extra += ' Things the user asked you to remember: ' + mem.map(function (m) { return m.text; }).join('; ') + '. Use them naturally when relevant.';
   if (state.data.settings.agentMode !== false)
-    extra += ' AGENT MODE: You are an agent, not just a chatbot. For multi-part requests, work step by step: understand the goal, use any tool results provided (web search, calculator, files, memory, tasks), then give a complete final answer. Be proactive and finish the whole task. When search results are provided, answer from them and cite sources like [1], [2].';
+    extra += ' AGENT MODE: You are an agent, not just a chatbot. For multi-part requests, work step by step: understand the goal, use any tool results provided (web search, calculator, memory, tasks), then give a complete final answer. Be proactive and finish the whole task. When search results are provided, answer from them and cite sources like [1], [2].';
   return p + CREATOR_RULE + CODE_RULE + NO_IMAGE_RULE + extra + ' Reply in the same language the user writes in (English, Urdu or Roman Urdu).';
 }
 
@@ -955,7 +955,6 @@ function requestReply(chat) {
       });
     }
     var lastMsg = chat.messages[chat.messages.length - 1];
-    if (lastMsg && lastMsg.fileContext) steps.push('Reading your attached file');
     var prevFile = lastCodeFile(chat);
     if (prevFile && wantsCodeEdit(userText) && userAskedCode(chat) === false) {
       steps.push('Updating your file ' + prevFile.filename);
@@ -1026,17 +1025,9 @@ function startCountdown(msgId, seconds) {
 }
 function sendMessage(text) {
   text = String(text || '').trim();
-  if (!text && pendingAttachments.length) text = 'Please look at my attached file and help me with it.';
   if (!text || state.generating) return;
   var chat = activeChat() || createChat(false);
   var msg = { id: uid(), role: 'user', content: text, ts: Date.now() };
-  if (pendingAttachments.length) {
-    msg.attachments = pendingAttachments.map(function (a) {
-      return { name: a.name, kind: a.kind, size: a.size, preview: a.preview || null };
-    });
-    msg.fileContext = pendingAttachments.map(function (a) { return a.text || ''; }).join('\n\n');
-    pendingAttachments = []; renderAttachmentChips();
-  }
   chat.messages.push(msg); chat.updatedAt = Date.now(); autoTitle(chat);
   saveDataNow(); renderChatList();
   appendRow(msg);
@@ -1099,7 +1090,6 @@ function imageRefusal(text) {
 
 
 /* ---------- Agent tools: memory, tasks, calculator, search, files ---------- */
-var pendingAttachments = [];
 function agentOn() { return state.data.settings.agentMode !== false; }
 function updateAgentToggle() {
   var b = $('agentToggleBtn'); if (!b) return;
@@ -1393,65 +1383,10 @@ function renderStepsLive(row, steps, activeLabel) {
   scrollToBottom();
 }
 
-/* ---------- File upload (text/code read into context, image shown + basic local info) ---------- */
-function renderAttachmentChips() {
-  var box = $('attachmentChips'); if (!box) return;
-  box.innerHTML = pendingAttachments.map(function (a, i) {
-    return '<span class="attach-chip">' + (a.kind === 'image' && a.preview ? '<img src="' + a.preview + '" alt="">' : FILE_ICON) +
-      esc(a.name) + '<button type="button" class="attach-remove" data-attach-remove="' + i + '" aria-label="Remove attachment">×</button></span>';
-  }).join('');
-  box.classList.toggle('hidden', !pendingAttachments.length);
-}
-function handleFiles(fileList) {
-  Array.prototype.slice.call(fileList || []).slice(0, 4).forEach(function (file) {
-    if (file.size > 8 * 1024 * 1024) { toast(file.name + ' is too large (max 8 MB).'); return; }
-    if (/^image\//.test(file.type)) {
-      var reader = new FileReader();
-      reader.onload = function () {
-        var img = new Image();
-        img.onload = function () {
-          var scale = Math.min(1, 512 / Math.max(img.width, img.height));
-          var canvas = document.createElement('canvas');
-          canvas.width = Math.max(1, Math.round(img.width * scale));
-          canvas.height = Math.max(1, Math.round(img.height * scale));
-          var ctx = canvas.getContext('2d');
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          var preview = canvas.toDataURL('image/jpeg', 0.72);
-          var info = 'Image file: ' + file.name + ', ' + img.width + 'x' + img.height + ' pixels.';
-          try {
-            var data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-            var r = 0, g = 0, b = 0, n = 0;
-            for (var i = 0; i < data.length; i += 40) { r += data[i]; g += data[i + 1]; b += data[i + 2]; n++; }
-            if (n) info += ' Average color RGB(' + Math.round(r / n) + ',' + Math.round(g / n) + ',' + Math.round(b / n) + ').';
-          } catch (e) {}
-          info += ' Note: Muhib AI cannot see image details yet, only this basic file information. Tell the user honestly if they ask what is in the image.';
-          pendingAttachments.push({ name: file.name, kind: 'image', size: file.size, preview: preview, text: info });
-          renderAttachmentChips();
-          toast('Image attached: ' + file.name);
-        };
-        img.src = String(reader.result);
-      };
-      reader.readAsDataURL(file);
-      return;
-    }
-    var textReader = new FileReader();
-    textReader.onload = function () {
-      var text = String(textReader.result || '');
-      if (text.indexOf('\u0000') !== -1) { toast(file.name + ' is not a readable text file.'); return; }
-      pendingAttachments.push({ name: file.name, kind: 'file', size: file.size,
-        text: 'File: ' + file.name + '\n' + text.slice(0, 16000) });
-      renderAttachmentChips();
-      toast('File attached: ' + file.name);
-    };
-    textReader.onerror = function () { toast('Could not read ' + file.name); };
-    textReader.readAsText(file);
-  });
-}
-
 /* ---------- Live voice call ---------- */
 var callState = { active: false, muted: false, speaker: true, lang: 'en-US', recog: null,
   busy: false, listening: false, speaking: false, session: 0, timer: null, startedAt: 0,
-  silenceTimer: null, noSpeechCount: 0, interimLine: null };
+  silenceTimer: null, noSpeechCount: 0, interimLine: null, micState: 'unknown', greeted: false };
 function callStatus(text, mode) {
   var el = $('callStatus'); if (el) el.textContent = text;
   var wave = $('callWave');
@@ -1508,7 +1443,29 @@ var AI_VOICES = {
   british: { label: 'Muhib AI British (Female)', code: 'bf_emma' },
   urdu:    { label: 'Muhib AI Urdu', code: 'ur' }
 };
-var voiceState = { token: 0, audio: null, speaking: false };
+var voiceState = { token: 0, audio: null, speaking: false, unlocked: false, lastFallback: false };
+/* Unlock audio inside the user's tap so later AI-voice playback is allowed. */
+function unlockAudio() {
+  try {
+    if (!voiceState.audio) {
+      voiceState.audio = new Audio();
+      voiceState.audio.preload = 'auto';
+      try { voiceState.audio.setAttribute('referrerpolicy', 'no-referrer'); } catch (e) {}
+    }
+    if (!voiceState.unlocked) {
+      voiceState.audio.src = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
+      var p = voiceState.audio.play();
+      if (p && p.then) p.then(function () { voiceState.unlocked = true; }).catch(function () {});
+      else voiceState.unlocked = true;
+    }
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) {
+      if (!voiceState.ctx) voiceState.ctx = new AC();
+      if (voiceState.ctx.state === 'suspended') voiceState.ctx.resume();
+    }
+    if (window.speechSynthesis && window.speechSynthesis.resume) window.speechSynthesis.resume();
+  } catch (e) {}
+}
 function cleanSpeechText(text) {
   return String(text || '')
     .replace(/```[\s\S]*?```/g, ' code file ')
@@ -1539,49 +1496,77 @@ function wantsUrduVoice(text, lang) {
   if (/[\u0600-\u06FF]/.test(String(text || ''))) return true;
   return isRomanUrdu(text);
 }
-/* Natural neural voice service (free, keyless). Returns an audio URL. */
-function neuralVoiceURL(text, voiceCode) {
+/* Natural neural voice service (free, keyless).
+   IMPORTANT: this service returns 403 "Forbidden embedding" when the request
+   carries our site's Referer, so every fetch uses referrerPolicy:'no-referrer'
+   and the audio is downloaded as a blob (an <audio src> would send Referer
+   and also get 403). Verified live with our GitHub Pages origin. */
+function neuralVoiceBlobURL(text, voiceCode) {
   var base = 'https://pendrokar-kokoro-tts.hf.space';
   var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-  var timer = setTimeout(function () { if (ctrl) { try { ctrl.abort(); } catch (e) {} } }, 20000);
-  var opts = { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ data: [text, voiceCode, 1] }) };
-  if (ctrl) opts.signal = ctrl.signal;
-  return fetch(base + '/gradio_api/call/predict', opts).then(function (r) {
-    if (!r.ok) throw new Error('voice http ' + r.status);
-    return r.json();
-  }).then(function (j) {
-    if (!j.event_id) throw new Error('voice no event');
-    return fetch(base + '/gradio_api/call/predict/' + j.event_id, ctrl ? { signal: ctrl.signal } : {});
-  }).then(function (r) { return r.text(); }).then(function (txt) {
-    clearTimeout(timer);
-    var m = txt.match(/"url":\s*"([^"]+)"/);
-    if (!m) throw new Error('voice failed');
-    return m[1];
-  }).catch(function (e) { clearTimeout(timer); throw e; });
+  var timer = setTimeout(function () { if (ctrl) { try { ctrl.abort(); } catch (e) {} } }, 16000);
+  function opts(extra) {
+    var o = { referrerPolicy: 'no-referrer' };
+    if (ctrl) o.signal = ctrl.signal;
+    if (extra) for (var k in extra) o[k] = extra[k];
+    return o;
+  }
+  return fetch(base + '/gradio_api/call/predict', opts({ method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data: [text, voiceCode, 1] }) }))
+    .then(function (r) { if (!r.ok) throw new Error('voice http ' + r.status); return r.json(); })
+    .then(function (j) {
+      if (!j.event_id) throw new Error('voice no event');
+      return fetch(base + '/gradio_api/call/predict/' + j.event_id, opts());
+    })
+    .then(function (r) { if (!r.ok) throw new Error('voice http ' + r.status); return r.text(); })
+    .then(function (txt) {
+      var m = txt.match(/"url":\s*"([^"]+)"/);
+      if (!m) throw new Error('voice failed');
+      return fetch(m[1], opts());
+    })
+    .then(function (r) { if (!r.ok) throw new Error('voice audio ' + r.status); return r.blob(); })
+    .then(function (blob) {
+      clearTimeout(timer);
+      if (!blob || blob.size < 1000) throw new Error('voice empty');
+      return URL.createObjectURL(blob);
+    })
+    .catch(function (e) { clearTimeout(timer); throw e; });
 }
-function urduVoiceURL(text) {
-  var gender = state.data.settings.voice === 'male' ? 'male' : 'female';
+/* Backup natural voice (direct audio URL, works from our origin, CORS *). */
+function backupVoiceURL(text, urdu) {
+  var v = state.data.settings.voice || 'warm';
+  var tl = 'en-US', gender = 'female';
+  if (urdu || v === 'urdu') { tl = 'ur-PK'; gender = v === 'male' ? 'male' : 'female'; }
+  else if (v === 'male') { tl = 'en-US'; gender = 'male'; }
+  else if (v === 'british') { tl = 'en-GB'; gender = 'female'; }
   return 'https://code.responsivevoice.org/getvoice.php?t=' + encodeURIComponent(text) +
-    '&tl=ur-PK&pitch=0.5&rate=0.5&vol=1&gender=' + gender;
-}
-function englishFallbackVoiceURL(text) {
-  var gender = state.data.settings.voice === 'male' ? 'male' : 'female';
-  return 'https://code.responsivevoice.org/getvoice.php?t=' + encodeURIComponent(text) +
-    '&tl=en-US&pitch=0.5&rate=0.5&vol=1&gender=' + gender;
+    '&tl=' + tl + '&pitch=0.5&rate=0.5&vol=1&gender=' + gender;
 }
 function playAudioURL(url, token) {
   return new Promise(function (resolve, reject) {
     if (token !== voiceState.token) { resolve(false); return; }
-    var audio = new Audio(url);
+    if (!voiceState.audio) unlockAudio();
+    var audio = voiceState.audio || new Audio();
     voiceState.audio = audio;
     var done = false;
-    function finish(ok) { if (!done) { done = true; resolve(ok); } }
+    var safety = null;
+    function cleanup() {
+      audio.onended = null; audio.onerror = null;
+      if (safety) clearTimeout(safety);
+      if (url && url.indexOf('blob:') === 0) { try { URL.revokeObjectURL(url); } catch (e) {} }
+    }
+    function finish(ok) { if (!done) { done = true; cleanup(); resolve(ok); } }
+    function fail(e) { if (!done) { done = true; cleanup(); reject(e || new Error('audio error')); } }
     audio.onended = function () { finish(true); };
-    audio.onerror = function () { if (!done) { done = true; reject(new Error('audio error')); } };
-    var p = audio.play();
-    if (p && p.catch) p.catch(function (e) { if (!done) { done = true; reject(e); } });
-    setTimeout(function () { finish(true); }, 60000);
+    audio.onerror = function () { fail(new Error('audio error')); };
+    try { audio.pause(); } catch (e) {}
+    audio.src = url;
+    audio.volume = 1;
+    var p;
+    try { p = audio.play(); } catch (e) { fail(e); return; }
+    if (p && p.catch) p.catch(fail);
+    safety = setTimeout(function () { finish(true); }, 90000);
   });
 }
 function stopAIVoice() {
@@ -1589,45 +1574,62 @@ function stopAIVoice() {
   voiceState.speaking = false;
   if (voiceState.audio) {
     try { voiceState.audio.pause(); voiceState.audio.removeAttribute('src'); voiceState.audio.load(); } catch (e) {}
-    voiceState.audio = null;
   }
   if (window.speechSynthesis) window.speechSynthesis.cancel();
 }
-/* Speak with real AI voice. Falls back silently: Urdu voice -> browser voice. */
-function aiSpeak(text, lang, done) {
+/* Speak with real AI voice. Always talks: AI voice -> backup voice -> browser voice.
+   onFallback (optional) is called once if a backup had to be used. */
+function aiSpeak(text, lang, done, onFallback) {
   var token = ++voiceState.token;
-  var finished = false;
+  var finished = false, fallbackNoted = false;
+  voiceState.lastFallback = false;
   function finish() {
     if (finished) return; finished = true;
     if (token === voiceState.token) voiceState.speaking = false;
     if (done) done();
+  }
+  function noteFallback() {
+    voiceState.lastFallback = true;
+    if (!fallbackNoted) { fallbackNoted = true; if (onFallback) try { onFallback(); } catch (e) {} }
   }
   var urdu = wantsUrduVoice(text, lang);
   var chunks = speechChunks(text, urdu ? 170 : 260);
   if (!chunks.length) { finish(); return; }
   voiceState.speaking = true;
   var voiceCode = (AI_VOICES[state.data.settings.voice] || AI_VOICES.warm).code;
+  function browserChunk(chunk, next) {
+    noteFallback();
+    if (token === voiceState.token) browserSpeak(chunk, urdu ? 'ur-PK' : 'en-US', next); else finish();
+  }
+  function backupChunk(chunk, next) {
+    noteFallback();
+    playAudioURL(backupVoiceURL(chunk, urdu), token).then(next).catch(function () { browserChunk(chunk, next); });
+  }
   function speakChunk(i) {
     if (token !== voiceState.token || i >= chunks.length) { finish(); return; }
     var chunk = chunks[i];
     var next = function () { speakChunk(i + 1); };
-    if (urdu) {
-      playAudioURL(urduVoiceURL(chunk), token).then(next).catch(function () {
-        if (token === voiceState.token) browserSpeak(chunk, 'ur-PK', next); else finish();
-      });
-      return;
-    }
-    neuralVoiceURL(chunk, voiceCode === 'ur' ? 'af_heart' : voiceCode).then(function (url) {
-      if (token !== voiceState.token) { finish(); return; }
+    if (urdu) { playAudioURL(backupVoiceURL(chunk, true), token).then(next).catch(function () { browserChunk(chunk, next); }); return; }
+    neuralVoiceBlobURL(chunk, voiceCode === 'ur' ? 'af_heart' : voiceCode).then(function (url) {
+      if (token !== voiceState.token) { try { URL.revokeObjectURL(url); } catch (e) {} finish(); return null; }
       return playAudioURL(url, token);
-    }).then(next).catch(function () {
+    }).then(function (played) {
+      if (played === null) return;
+      next();
+    }).catch(function () {
       if (token !== voiceState.token) { finish(); return; }
-      playAudioURL(englishFallbackVoiceURL(chunk), token).then(next).catch(function () {
-        if (token === voiceState.token) browserSpeak(chunk, 'en-US', next); else finish();
-      });
+      backupChunk(chunk, next);
     });
   }
   speakChunk(0);
+}
+function testVoice(lang, done) {
+  unlockAudio();
+  var urdu = lang === 'ur-PK' || (state.data.settings.voice === 'urdu');
+  var sample = urdu
+    ? 'Assalamualaikum! Main Muhib AI hoon. Ye meri awaz hai.'
+    : 'Hello! I am Muhib AI. This is my voice. I am ready to talk with you.';
+  aiSpeak(sample, urdu ? 'ur-PK' : 'en-US', done || function () {});
 }
 function browserSpeak(text, lang, done) {
   if (!window.speechSynthesis) { if (done) done(); return; }
@@ -1639,6 +1641,7 @@ function browserSpeak(text, lang, done) {
   var finished = false;
   function finish() { if (!finished) { finished = true; if (done) done(); } }
   u.onend = finish; u.onerror = finish;
+  try { window.speechSynthesis.cancel(); window.speechSynthesis.resume(); } catch (e) {}
   window.speechSynthesis.speak(u);
   setTimeout(finish, Math.min(30000, 3000 + text.length * 95));
 }
@@ -1655,7 +1658,10 @@ function callSpeak(text, done) {
   stopRecognition();
   callState.speaking = true;
   callStatus('Speaking… tap Interrupt to talk', 'speaking');
-  aiSpeak(text, callState.lang, finish);
+  aiSpeak(text, callState.lang, finish, function () {
+    var note = $('callVoiceNote');
+    if (note) { note.textContent = 'AI voice was busy, so a backup voice is speaking this reply.'; note.classList.remove('hidden'); }
+  });
 }
 function interruptCall() {
   if (!callState.active) return;
@@ -1830,39 +1836,65 @@ function beginCallConversation() {
     ? 'Assalamualaikum! Main Muhib AI hoon. Aap boliye, main sun raha hoon.'
     : 'Hello! I am Muhib AI. Go ahead, I am listening.';
   callTranscript('ai', greet);
-  callStatus('Connecting voice…', 'thinking');
-  callSpeak(greet, function () { if (callState.active && !callState.muted) callListen(); });
-  if (!callState.speaker) callListen();
+  callStatus('Speaking…', 'speaking');
+  callSpeak(greet, function () {
+    callState.greeted = true;
+    if (!callState.active || callState.muted) return;
+    if (callState.micState === 'denied') {
+      showCallFallback('Microphone permission needed. Tap Retry and choose Allow, or type below.');
+    } else if (callState.micState === 'ok' || callState.micState === 'unknown') {
+      callListen();
+    } else {
+      callStatus('Waiting for microphone permission… tap Allow', 'thinking');
+    }
+  });
+}
+function requestMic(session, after) {
+  if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) {
+    callState.micState = 'unknown'; if (after) after(true); return;
+  }
+  navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+    stream.getTracks().forEach(function (t) { t.stop(); });
+    if (session !== callState.session) return;
+    callState.micState = 'ok';
+    if (after) after(true);
+    else if (callState.active && callState.greeted && !callState.muted && !callState.busy && !callState.speaking) callListen();
+  }).catch(function () {
+    if (session !== callState.session) return;
+    callState.micState = 'denied';
+    if (after) after(false);
+    else if (callState.active && callState.greeted) {
+      callTranscript('ai', 'Microphone permission was not allowed. Tap Retry microphone and choose Allow, or type below to talk.');
+      showCallFallback('Microphone permission needed. Tap Allow when asked.');
+    }
+  });
 }
 function startCall() {
+  unlockAudio(); /* inside the tap: unlocks AI-voice playback */
   var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   $('callOverlay').classList.remove('hidden');
   $('callTranscript').innerHTML = '';
+  var note = $('callVoiceNote'); if (note) { note.textContent = ''; note.classList.add('hidden'); }
   callState.session++;
   callState.active = true; callState.muted = false; callState.speaker = true;
   callState.busy = false; callState.speaking = false; callState.noSpeechCount = 0;
+  callState.micState = 'pending'; callState.greeted = false;
   hideCallFallback();
   updateCallButtons();
   startCallTimer();
+  var session = callState.session;
+  /* Greeting speaks immediately; microphone permission is asked in parallel. */
+  beginCallConversation();
   if (!SR) {
-    callStatus('Voice call is not supported in this browser.', '');
-    callTranscript('ai', 'Voice call needs a browser with speech recognition, like Chrome on Android. You can type below to talk instead.');
-    $('callTypeForm').classList.remove('hidden');
+    callState.micState = 'unsupported';
+    setTimeout(function () {
+      if (!callState.active || session !== callState.session) return;
+      callTranscript('ai', 'Voice listening needs a browser with speech recognition, like Chrome on Android. You can type below to talk instead. Tap Test voice to hear my voice.');
+      $('callTypeForm').classList.remove('hidden');
+    }, 600);
     return;
   }
-  callStatus('Connecting… allow microphone if asked', 'thinking');
-  var session = callState.session;
-  function proceed() { if (callState.active && session === callState.session) beginCallConversation(); }
-  if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-    navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
-      stream.getTracks().forEach(function (t) { t.stop(); });
-      proceed();
-    }).catch(function () {
-      if (!callState.active || session !== callState.session) return;
-      callTranscript('ai', 'Microphone permission was not allowed. Tap Retry microphone and choose Allow, or type below to talk.');
-      showCallFallback('Microphone permission needed. Tap Allow when asked.');
-    });
-  } else proceed();
+  requestMic(session);
 }
 function endCall() {
   callState.active = false; callState.busy = false; callState.speaking = false;
@@ -1976,6 +2008,7 @@ function setupVoice() {
   });
 }
 function speak(text) {
+  unlockAudio();
   toast('Playing in Muhib AI voice…');
   aiSpeak(text, replyLang(text) === 'en' ? 'en-US' : 'ur-PK', function () {});
 }
@@ -1988,7 +2021,7 @@ function autoGrow() {
 function updateCharCount() { $('charCount').textContent = $('composer').value.length + ' / 8000'; }
 function submitComposer() {
   var text = $('composer').value;
-  if (!text.trim() && !pendingAttachments.length) return;
+  if (!text.trim()) return;
   $('composer').value = ''; autoGrow(); updateCharCount();
   sendMessage(text);
 }
@@ -2019,16 +2052,14 @@ function bindEvents() {
     } else if (callState.active && !callState.busy && !callState.speaking) callListen();
   });
   $('callRetryBtn').addEventListener('click', function () {
+    unlockAudio();
     hideCallFallback();
-    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-      callStatus('Connecting… allow microphone if asked', 'thinking');
-      navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
-        stream.getTracks().forEach(function (t) { t.stop(); });
-        if (callState.active) callListen();
-      }).catch(function () {
-        showCallFallback('Microphone still blocked. Allow it in browser site settings, then tap Retry.');
-      });
-    } else if (callState.active) callListen();
+    callStatus('Connecting… allow microphone if asked', 'thinking');
+    requestMic(callState.session, function (ok) {
+      if (!callState.active) return;
+      if (ok) callListen();
+      else showCallFallback('Microphone still blocked. Allow it in browser site settings, then tap Retry.');
+    });
   });
   $('callTypeForm').addEventListener('submit', function (ev) {
     ev.preventDefault();
@@ -2202,20 +2233,28 @@ function bindEvents() {
     var v = $('newTaskInput').value.trim(); if (!v) return;
     $('newTaskInput').value = ''; addTask(v); toast('Task added.');
   });
-  if ($('attachBtn')) $('attachBtn').addEventListener('click', function () { $('fileInput').click(); });
-  if ($('fileInput')) $('fileInput').addEventListener('change', function () {
-    handleFiles(this.files); this.value = '';
-  });
-  if ($('attachmentChips')) $('attachmentChips').addEventListener('click', function (ev) {
-    var rm = ev.target.closest ? ev.target.closest('[data-attach-remove]') : null;
-    if (rm) { pendingAttachments.splice(Number(rm.getAttribute('data-attach-remove')), 1); renderAttachmentChips(); }
-  });
   if ($('callInterruptBtn')) $('callInterruptBtn').addEventListener('click', interruptCall);
   if ($('callAvatar')) $('callAvatar').addEventListener('click', function () { if (callState.speaking) interruptCall(); });
   if ($('callVoiceSelect')) $('callVoiceSelect').addEventListener('change', function () {
     state.data.settings.voice = this.value; saveData();
     if ($('voiceSelect')) $('voiceSelect').value = this.value;
     toast('Voice changed.');
+  });
+  if ($('callTestVoiceBtn')) $('callTestVoiceBtn').addEventListener('click', function () {
+    unlockAudio();
+    callStatus('Playing test voice…', 'speaking');
+    testVoice(callState.lang, function () {
+      if (callState.active && !callState.busy && !callState.muted) callListen();
+      else if (callState.active) callStatus('Test voice done.', '');
+    });
+  });
+  if ($('testVoiceBtn')) $('testVoiceBtn').addEventListener('click', function () {
+    unlockAudio();
+    if ($('voiceSelect')) state.data.settings.voice = $('voiceSelect').value;
+    var msg = $('testVoiceMsg'); if (msg) msg.textContent = 'Playing…';
+    testVoice(state.data.settings.voice === 'urdu' ? 'ur-PK' : 'en-US', function () {
+      if (msg) msg.textContent = voiceState.lastFallback ? 'Played with backup voice.' : 'Voice is working.';
+    });
   });
 
   window.addEventListener('online', function () { updateOffline(); toast('Back online.'); });
@@ -2260,10 +2299,11 @@ window.MuhibAI = {
   stopAIVoice: stopAIVoice,
   speechChunks: speechChunks,
   wantsUrduVoice: wantsUrduVoice,
-  neuralVoiceURL: neuralVoiceURL,
+  neuralVoiceBlobURL: neuralVoiceBlobURL,
+  backupVoiceURL: backupVoiceURL,
+  testVoice: testVoice,
+  unlockAudio: unlockAudio,
   renderAgentPanel: renderAgentPanel,
-  handleFiles: handleFiles,
-  getAttachments: function () { return pendingAttachments; },
   startCall: startCall,
   endCall: endCall
 };

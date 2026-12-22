@@ -337,3 +337,9 @@ input[type="range"]{width:100%;accent-color:var(--accent);height:34px}
 #callInterruptBtn{margin-top:14px}
 .call-avatar{cursor:pointer}
 @media (max-width:520px){.composer-meta{gap:8px}.agent-toggle{padding:5px 10px}}
+
+/* Agent toggle inside the 3-lines (sidebar) menu */
+.agent-menu-toggle{justify-content:flex-start}
+.agent-menu-toggle.active{background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;border-color:transparent}
+.agent-menu-toggle:not(.active){opacity:.75}
+#callTestVoiceBtn{margin-top:6px}

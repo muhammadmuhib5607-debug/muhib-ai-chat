@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Muhib AI — Your AI Agent</title>
 <meta name="description" content="Muhib AI — a friendly AI chat website created by Muhib Imran.">
-<link rel="stylesheet" href="styles.css?v=20261222-agent1">
+<link rel="stylesheet" href="styles.css?v=20261222-voicefix1">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='42' fill='%23a78bfa'/><text x='50' y='64' font-size='42' text-anchor='middle' fill='white' font-family='Arial' font-weight='bold'>M</text></svg>">
 </head>
 <body data-theme="light" data-font="medium">
@@ -50,6 +50,7 @@
       <button id="closeSidebarBtn" class="icon-btn only-mobile" type="button" aria-label="Close sidebar"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
     <button id="agentPanelBtn" class="btn btn-soft btn-block" type="button"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg> Tasks &amp; Memory</button>
+    <button id="agentToggleBtn" class="btn btn-soft btn-block agent-menu-toggle active" type="button" aria-pressed="true" title="Agent mode: planning, web search, memory and tools"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 4.6L18 9l-4.2 1.4L12 15l-1.8-4.6L6 9l4.2-1.4z"/></svg><span>Agent On</span></button>
     <button id="newChatBtn" class="btn btn-primary btn-block" type="button"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg> New Chat</button>
     <input id="chatSearch" class="clay-input search-input" type="search" placeholder="Search chats..." aria-label="Search chats">
     <nav id="chatList" class="chat-list" aria-label="Your chats"></nav>
@@ -93,19 +94,15 @@
     </div>
 
     <div class="composer-wrap">
-      <div id="attachmentChips" class="attachment-chips hidden"></div>
       <div class="composer clay-panel">
         <textarea id="composer" rows="1" maxlength="8000" placeholder="Your message" aria-label="Your message"></textarea>
         <div class="composer-btns">
-          <button id="attachBtn" class="icon-btn clay-btn" type="button" title="Attach a file or image" aria-label="Attach a file or image"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.5l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8L13 5a3.7 3.7 0 0 1 5.2 5.2l-8.2 8.2a1.8 1.8 0 0 1-2.6-2.6L14 9"/></svg></button>
-          <input id="fileInput" type="file" class="hidden" multiple accept=".txt,.md,.html,.css,.js,.json,.py,.java,.c,.cpp,.php,.csv,.xml,image/*">
           <button id="micBtn" class="icon-btn clay-btn" type="button" title="Voice typing" aria-label="Voice typing"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
           <button id="stopBtn" class="btn btn-danger hidden" type="button"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg> Stop</button>
           <button id="sendBtn" class="btn btn-primary send-btn" type="button"><span class="send-label">Send</span> <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 3L10 14M21 3l-7 18-4-7-7-4z"/></svg></button>
         </div>
       </div>
       <div class="composer-meta">
-        <button id="agentToggleBtn" class="agent-toggle active" type="button" aria-pressed="true" title="Agent mode: planning, web search, memory and tools"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 4.6L18 9l-4.2 1.4L12 15l-1.8-4.6L6 9l4.2-1.4z"/></svg><span>Agent On</span></button>
         <span id="charCount">0 / 8000</span>
         <span class="meta-note">Muhib AI can make mistakes. Check important information.</span>
       </div>
@@ -139,6 +136,8 @@
       <button id="callEndBtn" class="call-ctrl call-end" type="button" title="End call" aria-label="End call"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 2 .7 2.9a2 2 0 0 1-.5 2.1L8.1 10a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.9.5 2.9.7a2 2 0 0 1 1.6 1.9z"/><path d="M2 2l20 20"/></svg><span>End</span></button>
       <button id="callSpeakerBtn" class="call-ctrl" type="button" title="Speaker on or off" aria-label="Speaker on or off"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10v4h4l5 4V6l-5 4z"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></svg><span>Speaker</span></button>
     </div>
+    <button id="callTestVoiceBtn" class="btn btn-soft btn-small" type="button">Test voice</button>
+    <p id="callVoiceNote" class="small-note hidden"></p>
     <button id="callInterruptBtn" class="btn btn-soft btn-small" type="button">Interrupt — I want to talk</button>
     <button id="callRetryBtn" class="btn btn-primary btn-small hidden" type="button">Retry microphone</button>
     <form id="callTypeForm" class="call-type-form hidden">
@@ -180,6 +179,7 @@
         <option value="urdu">Muhib AI Urdu</option>
       </select>
       <p class="small-note">A natural AI voice for calls. Urdu replies automatically use the Urdu voice.</p>
+      <button id="testVoiceBtn" class="btn btn-soft btn-small" type="button">Test voice</button> <span id="testVoiceMsg" class="small-note"></span>
 
       <label class="field-label" for="tempRange">Creativity (temperature): <span id="tempValue">0.7</span></label>
       <input id="tempRange" type="range" min="0" max="1.5" step="0.1" value="0.7">
@@ -272,6 +272,6 @@
 
 <div id="toast" class="toast hidden" role="status"></div>
 
-<script src="app.js?v=20261222-agent1"></script>
+<script src="app.js?v=20261222-voicefix1"></script>
 </body>
 </html>
