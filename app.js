@@ -3,18 +3,18 @@
 (function () {
 /* Free provider chain — tested live 2026-12-22. No key needed for keyless ones. */
 var PROVIDERS = [
-  { id:'kilo', name:'Kilo Gateway (free, no key)', url:'https://api.kilo.ai/api/gateway/chat/completions',
-    models:['kilo-auto/free','upstage/solar-mini-4-5-free','~recursive/flint-latest:free','openrouter/free'],
-    note:'About 100 free requests/hour. Fast.' },
-  { id:'freeai', name:'Free.ai (free, no key)', url:'https://api.free.ai/v1/chat/completions',
-    models:['auto-fast','auto-coding','qwen7b','auto'], note:'Free open models. Can be slow.' },
-  { id:'ovh', name:'OVHcloud (free, no key)', url:'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions',
-    models:['gpt-oss-20b','gpt-oss-120b','Meta-Llama-3_3-70B-Instruct','Mistral-Small-3.2-24B-Instruct-2506'],
-    note:'Anonymous, about 2 requests/minute per model.' },
-  { id:'pollinations', name:'Pollinations (free, no key)', url:'https://text.pollinations.ai/openai',
-    models:['openai-fast'], note:'Free, but busy at times (rate limit).' },
-  { id:'llm7', name:'LLM7.io (free, no key)', url:'https://api.llm7.io/v1/chat/completions',
-    models:['gpt-oss:20b','mistral-Nemo-Instruct-2407'], note:'Free open models, sometimes slow.' }
+  { id:'kilo', name:'Heavy free models', url:'https://api.kilo.ai/api/gateway/chat/completions',
+    models:['nvidia/nemotron-3-ultra-550b-a55b:free','reflection/beam-contributor','prime-intellect/intellect-4:free','particle-ai/particle-1:free','upstage/solar-mini-4-5-free','kilo-auto/free','openrouter/free','nvidia/nemotron-3.5-super-vl:free','~recursive/flint-latest:free','nvidia/nemotron-3.5-lightning:free'],
+    note:'Strongest free models first.' },
+  { id:'freeai', name:'Free coding models', url:'https://api.free.ai/v1/chat/completions',
+    models:['auto-coding','auto','auto-fast','qwen7b'], note:'Free open models.' },
+  { id:'ovh', name:'Large open models', url:'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions',
+    models:['gpt-oss-120b','Meta-Llama-3_3-70B-Instruct','gpt-oss-20b','Mistral-Small-3.2-24B-Instruct-2506'],
+    note:'Anonymous large models.' },
+  { id:'pollinations', name:'Fast free models', url:'https://text.pollinations.ai/openai',
+    models:['openai','openai-fast'], note:'Free, busy at times.' },
+  { id:'llm7', name:'Free open models', url:'https://api.llm7.io/v1/chat/completions',
+    models:['gpt-oss:20b','mistral-Nemo-Instruct-2407'], note:'Free open models.' }
 ];
 function providerById(id){ for(var i=0;i<PROVIDERS.length;i++) if(PROVIDERS[i].id===id) return PROVIDERS[i]; return null; }
 function providerKey(p){ return p.keyField ? String((state.data.settings.apiKeys||{})[p.keyField]||'').trim() : ''; }
@@ -453,7 +453,7 @@ function systemPrompt() {
   if (mem.length) extra += ' Things the user asked you to remember: ' + mem.map(function (m) { return m.text; }).join('; ') + '. Use them naturally when relevant.';
   if (state.data.settings.agentMode !== false)
     extra += ' AGENT MODE: You are an agent, not just a chatbot. For multi-part requests, work step by step: understand the goal, use any tool results provided (web search, calculator, memory, tasks), then give a complete final answer. Be proactive and finish the whole task. When search results are provided, answer from them and cite sources like [1], [2].';
-  return p + CREATOR_RULE + CODE_RULE + NO_IMAGE_RULE + extra + ' Reply in the same language the user writes in (English, Urdu or Roman Urdu).';
+  return p + ' You are the heavy, highest-preference version of Muhib AI: think carefully step by step internally, be accurate, detailed and complete, use headings and examples when helpful, write excellent Urdu/Roman Urdu and English, solve maths and reasoning carefully, and never give a lazy short answer when the user wants detail. For simple questions stay concise.' + CREATOR_RULE + CODE_RULE + NO_IMAGE_RULE + extra + ' Reply in the same language the user writes in (English, Urdu or Roman Urdu).';
 }
 
 
@@ -1004,9 +1004,9 @@ function applySettingsToUI() {
   updateAgentToggle();
 }
 var AI_MODES = [
-  { id: 'auto', name: 'Auto (Recommended)', note: 'Muhib AI automatically uses the fastest available option.' },
+  { id: 'auto', name: 'Muhib AI Heavy (Recommended)', note: 'Strongest available intelligence first, with automatic backup.' },
   { id: 'fast', name: 'Muhib AI Fast', note: 'Quick replies for everyday questions.' },
-  { id: 'smart', name: 'Muhib AI Smart', note: 'Best quality for coding and detailed answers. May take a little longer.' }
+  { id: 'smart', name: 'Muhib AI Ultra', note: 'Maximum quality for coding, reasoning and detailed answers.' }
 ];
 function currentMode() {
   var m = state.data.settings.provider;
@@ -1035,14 +1035,14 @@ function setGenerating(on) {
   var mic = $('micBtn'); if (mic) mic.disabled = !!on;
 }
 function buildApiMessages(chat, extraContext) {
-  var sys = systemPrompt() + (extraContext ? '\n\n' + String(extraContext).slice(0, 9000) : '');
+  var sys = systemPrompt() + (extraContext ? '\n\n' + String(extraContext).slice(0, 24000) : '');
   var msgs = [{ role: 'system', content: sys }];
-  var history = chat.messages.filter(function (m) { return !m.failed && !m.rateLimited; }).slice(-8);
-  var budget = 15000;
+  var history = chat.messages.filter(function (m) { return !m.failed && !m.rateLimited; }).slice(-24);
+  var budget = 70000;
   var picked = [];
   for (var i = history.length - 1; i >= 0; i--) {
     var m = history[i];
-    var cap = (i === history.length - 1 && m.role === 'user') ? 6000 : 2200;
+    var cap = (i === history.length - 1 && m.role === 'user') ? 16000 : 6000;
     var content = String(m.content || '').slice(0, cap);
     if (content.length > budget && picked.length) continue;
     budget -= content.length;
@@ -1087,18 +1087,36 @@ function typewriter(row, msg, fullText, done) {
    progress updates instead of a "servers busy" dead end. */
 var deadCombos = {}; /* model-invalid combos, skipped for this session */
 function attemptList(big) {
-  var combos = big ? [
-    ['kilo', 'kilo-auto/free'], ['kilo', 'upstage/solar-mini-4-5-free'],
-    ['freeai', 'auto-coding'], ['freeai', 'qwen7b'],
-    ['kilo', '~recursive/flint-latest:free'], ['freeai', 'auto'],
-    ['ovh', 'gpt-oss-20b'], ['llm7', 'gpt-oss:20b'], ['pollinations', 'openai-fast']
-  ] : [
-    ['kilo', 'kilo-auto/free'], ['freeai', 'auto-fast'],
-    ['kilo', 'upstage/solar-mini-4-5-free'], ['freeai', 'qwen7b'],
-    ['kilo', '~recursive/flint-latest:free'], ['freeai', 'auto'],
-    ['ovh', 'gpt-oss-20b'], ['llm7', 'gpt-oss:20b'], ['pollinations', 'openai-fast']
+  var heavy = [
+    ['kilo','nvidia/nemotron-3-ultra-550b-a55b:free'],
+    ['kilo','reflection/beam-contributor'],
+    ['kilo','prime-intellect/intellect-4:free'],
+    ['kilo','particle-ai/particle-1:free'],
+    ['kilo','upstage/solar-mini-4-5-free'],
+    ['freeai','auto-coding'],
+    ['kilo','kilo-auto/free'],
+    ['kilo','openrouter/free'],
+    ['freeai','auto'],
+    ['ovh','gpt-oss-120b'],
+    ['ovh','Meta-Llama-3_3-70B-Instruct'],
+    ['kilo','nvidia/nemotron-3.5-super-vl:free'],
+    ['pollinations','openai'],
+    ['kilo','~recursive/flint-latest:free'],
+    ['freeai','auto-fast'],
+    ['kilo','nvidia/nemotron-3.5-lightning:free'],
+    ['ovh','gpt-oss-20b'], ['llm7','gpt-oss:20b'], ['pollinations','openai-fast']
   ];
-  if (currentMode() === 'smart') combos.splice(2, 0, ['freeai', 'auto-coding']);
+  var fast = [
+    ['kilo','upstage/solar-mini-4-5-free'],
+    ['freeai','auto-fast'],
+    ['kilo','nvidia/nemotron-3-ultra-550b-a55b:free'],
+    ['kilo','kilo-auto/free'],
+    ['freeai','auto-coding'],
+    ['pollinations','openai-fast'],
+    ['kilo','reflection/beam-contributor'],
+    ['freeai','auto'], ['ovh','gpt-oss-20b'], ['llm7','gpt-oss:20b']
+  ];
+  var combos = (currentMode() === 'fast' && !big) ? fast : heavy;
   return combos.map(function (c) {
     return { provider: providerById(c[0]), model: c[1], key: c[0] + '|' + c[1] };
   }).filter(function (a) { return a.provider && !deadCombos[a.key]; });
@@ -1113,7 +1131,7 @@ function callAI(chat, onAbortReady, customMessages, opts) {
     if (messages[i].role === 'user') { lastText = String(messages[i].content || ''); break; }
   var big = opts.big != null ? opts.big
     : (userAskedCode(chat) || lastText.length > 400 || messages.length > 4 && /continue exactly/i.test(lastText));
-  var maxTokens = opts.maxTokens || (big ? 8000 : 2500);
+  var maxTokens = opts.maxTokens || (big ? 16000 : 5000);
   var rounds = opts.rounds || 3;
   var attemptNo = 0, lastError = null, userAborted = false;
 
@@ -1125,9 +1143,9 @@ function callAI(chat, onAbortReady, customMessages, opts) {
     var timedOut = false, gotBytes = false, text = '', finish = '';
     var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
     if (onAbortReady) onAbortReady(ctrl);
-    var firstMs = big ? 30000 : 20000;
+    var firstMs = big ? 25000 : 15000;
     var idleMs = big ? 35000 : 22000;
-    var totalMs = big ? 200000 : 90000;
+    var totalMs = big ? 300000 : 120000;
     var started = Date.now(), idleTimer = null, totalTimer = null;
     function armIdle(ms) {
       clearTimeout(idleTimer);
@@ -1168,7 +1186,7 @@ function callAI(chat, onAbortReady, customMessages, opts) {
       if (!res.body || !res.body.getReader || ctype.indexOf('json') !== -1) {
         return res.json().then(function (data) {
           var c = data && data.choices && data.choices[0];
-          if (c) { onChunkText((c.message && c.message.content) || c.text || ''); finish = c.finish_reason || ''; }
+          if (c) { onChunkText((c.message && (c.message.content || '')) || c.text || ''); finish = c.finish_reason || ''; }
         });
       }
       var reader = res.body.getReader();
