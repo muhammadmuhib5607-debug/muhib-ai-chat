@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Muhib AI — Your AI Agent</title>
 <meta name="description" content="Muhib AI — a friendly AI chat website created by Muhib Imran.">
-<link rel="stylesheet" href="styles.css?v=20261222-voicefix1">
+<link rel="stylesheet" href="styles.css?v=20261223-sync1">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='42' fill='%23a78bfa'/><text x='50' y='64' font-size='42' text-anchor='middle' fill='white' font-family='Arial' font-weight='bold'>M</text></svg>">
 </head>
 <body data-theme="light" data-font="medium">
@@ -19,14 +19,17 @@
     <h1>Muhib AI</h1>
     <p class="auth-sub">Your AI agent — chat, call, search, code and tasks</p>
 
+    <button id="googleBtn" class="google-btn" type="button"><svg class="google-g" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.6 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z"/></svg><span>Continue with Google</span></button>
+    <div class="auth-divider"><span>or</span></div>
+
     <div class="auth-tabs" role="tablist">
       <button id="tabLogin" class="tab-btn active" type="button">Log in</button>
       <button id="tabSignup" class="tab-btn" type="button">Sign up</button>
     </div>
 
     <form id="authForm" novalidate>
-      <label class="field-label" for="authUsername">Username</label>
-      <input id="authUsername" class="clay-input" type="text" autocomplete="username" maxlength="40" placeholder="e.g. muhib">
+      <label class="field-label" for="authUsername">Email</label>
+      <input id="authUsername" class="clay-input" type="text" autocomplete="username" maxlength="120" placeholder="you@gmail.com">
       <label class="field-label" for="authPassword">Password</label>
       <input id="authPassword" class="clay-input" type="password" autocomplete="current-password" maxlength="200" placeholder="Your password">
       <p id="authError" class="form-error hidden" role="alert"></p>
@@ -35,7 +38,8 @@
 
     <div class="auth-divider"><span>or</span></div>
     <button id="guestBtn" class="btn btn-soft btn-block" type="button">Continue as Guest</button>
-    <p class="auth-note">Your account and chats are saved in this browser on this device only. They do not sync to other devices. Use Backup Export in Settings to move your chats.</p>
+    <p class="auth-note" id="cloudNote">Sign in once and stay signed in. The same account and chats open on any device.</p>
+    <p class="auth-note">Chats, memory and tasks sync to your account. Guest chats move into your account when you sign in.</p>
     <p class="auth-credit">Created by Muhib Imran</p>
   </div>
 </section>
@@ -89,6 +93,7 @@
         <button class="chip" type="button" data-prompt="Give me 5 healthy breakfast ideas."><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20s-7-4.5-9-9a5 5 0 0 1 9-3 5 5 0 0 1 9 3c-2 4.5-9 9-9 9z"/></svg> Healthy ideas</button>
         <button class="chip" type="button" data-prompt="Search the web: latest cricket news today"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg> Search web</button>
         <button class="chip" type="button" data-prompt="Remember that I like short and clear answers."><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s-7-4.5-9-9a5 5 0 0 1 9-3 5 5 0 0 1 9 3c-2 4.5-9 9-9 9z"/></svg> Remember me</button>
+        <button class="chip" type="button" data-prompt="Open YouTube and search Urdu AI tutorial"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="4"/><path d="M10 9.5l5 2.5-5 2.5z"/></svg> Open YouTube</button>
         <button class="chip" type="button" data-prompt="Who created you?"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg> Who created you?</button>
       </div>
     </div>
@@ -207,6 +212,10 @@
         <option value="large">Large</option>
       </select>
 
+      <hr class="soft-hr">
+      <h4>Account Sync</h4>
+      <p class="small-note" id="cloudSyncStatus">Sign in once and stay signed in. The same account and chats open on any device.</p>
+
             <hr class="soft-hr">
       <h4>Backup</h4>
       <p class="small-note">Export all your chats and settings as a backup file, or import a backup you saved before.</p>
@@ -220,7 +229,7 @@
       <div id="accountSection">
         <hr class="soft-hr">
         <h4>Account</h4>
-        <p class="small-note">Account is saved in this browser/device only.</p>
+        <p class="small-note">Your account stays signed in on this device and opens with your chats on any device.</p>
         <label class="field-label" for="currentPassword">Current password</label>
         <input id="currentPassword" class="clay-input" type="password" autocomplete="current-password">
         <label class="field-label" for="newPassword">New password</label>
@@ -249,7 +258,7 @@
       <hr class="soft-hr">
       <h4>What Muhib AI Remembers</h4>
       <div id="memoryList" class="panel-list"></div>
-      <p class="small-note">Tasks and memory are saved in this browser on this device, inside your account. They are included in Backup Export.</p>
+      <p class="small-note">Tasks and memory sync with your account on every device. They are also included in Backup Export.</p>
     </div>
   </div>
 </div>
@@ -272,6 +281,7 @@
 
 <div id="toast" class="toast hidden" role="status"></div>
 
-<script src="app.js?v=20261222-voicefix1"></script>
+<script src="supabase-config.js?v=20261223-sync1"></script>
+<script src="app.js?v=20261223-sync1"></script>
 </body>
 </html>

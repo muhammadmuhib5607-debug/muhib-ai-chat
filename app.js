@@ -4,15 +4,15 @@
 /* Free provider chain — tested live 2026-12-22. No key needed for keyless ones. */
 var PROVIDERS = [
   { id:'kilo', name:'Kilo Gateway (free, no key)', url:'https://api.kilo.ai/api/gateway/chat/completions',
-    models:['kilo-auto/free','upstage/solar-mini-4-5-free','~recursive/flint-latest:free','recursive/flint-v1.1:free','prime-intellect/intellect-4:free'],
+    models:['kilo-auto/free','upstage/solar-mini-4-5-free','~recursive/flint-latest:free','openrouter/free'],
     note:'About 100 free requests/hour. Fast.' },
   { id:'freeai', name:'Free.ai (free, no key)', url:'https://api.free.ai/v1/chat/completions',
-    models:['qwen7b'], note:'Free open models. Can be slow.' },
+    models:['auto-fast','auto-coding','qwen7b','auto'], note:'Free open models. Can be slow.' },
   { id:'ovh', name:'OVHcloud (free, no key)', url:'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions',
     models:['gpt-oss-20b','gpt-oss-120b','Meta-Llama-3_3-70B-Instruct','Mistral-Small-3.2-24B-Instruct-2506'],
     note:'Anonymous, about 2 requests/minute per model.' },
   { id:'pollinations', name:'Pollinations (free, no key)', url:'https://text.pollinations.ai/openai',
-    models:['openai'], note:'Free, but busy at times (rate limit).' },
+    models:['openai-fast'], note:'Free, but busy at times (rate limit).' },
   { id:'llm7', name:'LLM7.io (free, no key)', url:'https://api.llm7.io/v1/chat/completions',
     models:['gpt-oss:20b','mistral-Nemo-Instruct-2407'], note:'Free open models, sometimes slow.' }
 ];
@@ -156,7 +156,7 @@ function activeChat() {
     if (state.data.chats[i].id === state.data.activeChatId) return state.data.chats[i];
   return null;
 }
-function saveDataNow() { saveJSON(dataKey(), state.data); }
+function saveDataNow() { state.data.updatedAt = Date.now(); saveJSON(dataKey(), state.data); if (typeof cloudPushSoon === 'function') cloudPushSoon(); }
 var saveData = debounce(saveDataNow, 120);
 
 /* ---------- Toast ---------- */
@@ -251,7 +251,7 @@ function extractArtifacts(text) {
   while ((m = re.exec(src)) !== null) {
     var code = m[2].replace(/\n$/, '');
     var lines = code.split('\n').length;
-    if (lines >= 5 || code.length >= 200) {
+    if (lines >= 2 || code.length >= 60) {
       var before = src.slice(Math.max(0, m.index - 160), m.index);
       out.push({ lang: (m[1] || 'code').toLowerCase(), code: code,
         filename: inferFilename(m[1], code, before, out.length),
@@ -318,7 +318,7 @@ function renderMarkdown(text, skipArtifacts) {
   var codeBlocks = [];
   var src = String(text == null ? '' : text).replace(/```([\w+#-]*)\n?([\s\S]*?)```/g, function (m, lang, code) {
     var clean = code.replace(/\n$/, '');
-    if (skipArtifacts && (clean.split('\n').length >= 5 || clean.length >= 200)) return '';
+    if (skipArtifacts && (clean.split('\n').length >= 2 || clean.length >= 60)) return '';
     codeBlocks.push({ lang: lang || 'code', code: clean });
     return '\u0001CODE' + (codeBlocks.length - 1) + '\u0001';
   });
@@ -456,6 +456,240 @@ function systemPrompt() {
   return p + CREATOR_RULE + CODE_RULE + NO_IMAGE_RULE + extra + ' Reply in the same language the user writes in (English, Urdu or Roman Urdu).';
 }
 
+
+/* ---------- Account sync (cross-device login + chat sync) ----------
+   Real backend configured in supabase-config.js. The backend name is
+   never shown in the UI. Local data stays as an offline fallback. */
+var cloud = { config: window.MUHIB_CLOUD_CONFIG || null, ready: false, user: null,
+  client: null, pushTimer: null, pulling: false, initPromise: null, lastUserId: null };
+function cloudConfigured() {
+  return !!(cloud.config && cloud.config.url && cloud.config.anonKey);
+}
+function cloudDisplayName(user, fallback) {
+  if (!user) return fallback || 'user';
+  var meta = user.user_metadata || {};
+  return meta.display_name || meta.full_name || meta.name || meta.username ||
+    (user.email ? user.email.split('@')[0] : (fallback || 'user'));
+}
+function cloudStatusText() {
+  if (!cloudConfigured()) return 'Your account and chats are saved on this device only.';
+  if (cloud.user) return 'Account sync is on — signed in as ' + (cloud.user.email || cloudDisplayName(cloud.user)) + '. Your chats open on every device.';
+  return 'Sign in once and stay signed in. The same account and chats open on any device.';
+}
+function updateCloudUI() {
+  var note = $('cloudNote'); if (note) note.textContent = cloudStatusText();
+  var st = $('cloudSyncStatus'); if (st) st.textContent = cloudStatusText();
+}
+function loadScript(src) {
+  return new Promise(function (resolve, reject) {
+    var existing = document.querySelector('script[src="' + src + '"]');
+    if (existing) { resolve(); return; }
+    var el = document.createElement('script');
+    el.src = src; el.onload = resolve; el.onerror = reject;
+    document.head.appendChild(el);
+  });
+}
+function showOAuthReturnError() {
+  try {
+    var raw = (window.location.hash || '').replace(/^#/, '') + '&' + (window.location.search || '').replace(/^\?/, '');
+    var params = new URLSearchParams(raw);
+    var desc = params.get('error_description') || params.get('error');
+    if (!desc) return;
+    var msg = /provider|not enabled|unsupported/i.test(desc)
+      ? 'Google sign-in is not enabled yet. Please use email and password for now.'
+      : 'Google sign-in could not finish. Please try again.';
+    showAuthError(msg);
+    if (window.history && window.history.replaceState)
+      window.history.replaceState(null, '', window.location.pathname);
+  } catch (e) {}
+}
+function preMergeGuestData(username) {
+  var guestData = loadJSON(DATA_PREFIX + 'guest', null);
+  if (!guestData || !guestData.chats || !guestData.chats.length) return;
+  var key = DATA_PREFIX + String(username).toLowerCase();
+  var accountData = loadJSON(key, null);
+  if (!accountData || !accountData.chats) accountData = defaultData();
+  accountData = mergeCloudData(accountData, guestData);
+  saveJSON(key, accountData);
+  try { localStorage.removeItem(DATA_PREFIX + 'guest'); } catch (e) {}
+}
+function handleCloudUser(user, fallbackName) {
+  cloud.user = user || null;
+  updateCloudUI();
+  if (!user) { cloud.lastUserId = null; return; }
+  var name = cloudDisplayName(user, fallbackName);
+  var isNewCloudUser = cloud.lastUserId !== user.id;
+  cloud.lastUserId = user.id;
+  if (state.guest || !state.user || state.user !== name) {
+    preMergeGuestData(name);
+    enterApp(name, false);
+  }
+  if (isNewCloudUser || !state.guest) cloudPullMerge();
+}
+function initCloud() {
+  updateCloudUI();
+  if (!cloudConfigured()) return Promise.resolve(false);
+  if (cloud.ready && cloud.client) return Promise.resolve(true);
+  if (cloud.initPromise) return cloud.initPromise;
+  showOAuthReturnError();
+  cloud.initPromise = loadScript('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js')
+    .then(function () {
+      if (!window.supabase || !window.supabase.createClient) throw new Error('auth library unavailable');
+      cloud.client = window.supabase.createClient(cloud.config.url, cloud.config.anonKey, {
+        auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true,
+          storage: window.localStorage, storageKey: 'muhib-ai-auth' }
+      });
+      cloud.ready = true;
+      cloud.client.auth.onAuthStateChange(function (event, session) {
+        if (event === 'SIGNED_OUT') { cloud.user = null; cloud.lastUserId = null; updateCloudUI(); return; }
+        if (session && session.user) handleCloudUser(session.user);
+      });
+      return cloud.client.auth.getSession();
+    })
+    .then(function (res) {
+      var session = res && res.data && res.data.session;
+      if (session && session.user) handleCloudUser(session.user);
+      updateCloudUI();
+      return true;
+    })
+    .catch(function () {
+      cloud.ready = false; cloud.initPromise = null; updateCloudUI();
+      return false;
+    });
+  return cloud.initPromise;
+}
+function cloudEmailFor(usernameOrEmail) {
+  var v = String(usernameOrEmail || '').trim().toLowerCase();
+  return v.indexOf('@') !== -1 ? v : v + '@users.muhib-ai.app';
+}
+function cloudErrorText(err) {
+  var msg = String((err && (err.message || err.error_description || err.code)) || err || '');
+  if (/provider.*not enabled|unsupported provider|provider is not enabled|validation_failed/i.test(msg))
+    return 'Google sign-in is not enabled yet. Please use email and password for now.';
+  if (/invalid login credentials|invalid.*password|wrong password/i.test(msg)) return 'Wrong email or password. Please try again.';
+  if (/user already registered|already.*registered|already exists/i.test(msg)) return 'This account already exists. Please log in.';
+  if (/password.*at least|weak password|password.*6/i.test(msg)) return 'Password must be at least 6 characters.';
+  if (/invalid email|unable to validate email/i.test(msg)) return 'Please enter a valid email address.';
+  if (/^Account created\. Please confirm/.test(msg)) return msg;
+  if (/email not confirmed|confirm.*email/i.test(msg)) return 'Please confirm your email first, then log in.';
+  if (/rate limit|too many/i.test(msg)) return 'Too many tries. Please wait a little and try again.';
+  if (/fetch|network|offline|failed to fetch/i.test(msg)) return 'Network problem. Check your internet and try again.';
+  if (/signups? not allowed|signup.*disabled/i.test(msg)) return 'New sign-ups are not open right now. Please try logging in.';
+  return 'Sign-in failed. Please try again.';
+}
+function continueWithGoogle() {
+  if (!cloudConfigured()) {
+    showAuthError('Continue with Google is not connected yet. Please use username and password on this device.');
+    return;
+  }
+  showAuthError('');
+  var btn = $('googleBtn'); if (btn) btn.disabled = true;
+  initCloud().then(function (ready) {
+    if (!ready || !cloud.client) throw new Error('network');
+    var redirectTo = window.location.origin + window.location.pathname;
+    return cloud.client.auth.signInWithOAuth({
+      provider: 'google',
+      options: { redirectTo: redirectTo, queryParams: { prompt: 'select_account' } }
+    });
+  }).then(function (res) {
+    if (res && res.error) throw res.error;
+    /* Browser redirects to Google; session is handled on return. */
+  }).catch(function (err) {
+    if (btn) btn.disabled = false;
+    showAuthError(cloudErrorText(err));
+  });
+}
+function cloudAuthSubmit(username, password, mode) {
+  return initCloud().then(function (ready) {
+    if (!ready || !cloud.client) throw new Error('network');
+    var email = cloudEmailFor(username);
+    if (mode === 'signup') {
+      return cloud.client.auth.signUp({
+        email: email, password: password,
+        options: { data: { username: username, display_name: username },
+          emailRedirectTo: window.location.origin + window.location.pathname }
+      });
+    }
+    return cloud.client.auth.signInWithPassword({ email: email, password: password });
+  }).then(function (res) {
+    if (res && res.error) throw res.error;
+    var user = res && res.data && res.data.user;
+    var session = res && res.data && res.data.session;
+    if (mode === 'signup' && user && !session) {
+      throw new Error('Account created. Please confirm your email, then log in.');
+    }
+    if (!user) throw new Error('Sign-in failed');
+    handleCloudUser(user, username);
+    toast(mode === 'signup' ? 'Account created. Welcome, ' + cloudDisplayName(user, username) + '!'
+      : 'Welcome back, ' + cloudDisplayName(user, username) + '!');
+  });
+}
+function mergeCloudData(local, remote) {
+  if (!remote || typeof remote !== 'object') return local;
+  if (!local || typeof local !== 'object') local = defaultData();
+  var byId = {};
+  (local.chats || []).forEach(function (c) { if (c && c.id) byId[c.id] = c; });
+  (remote.chats || []).forEach(function (c) {
+    if (c && c.id && (!byId[c.id] || (c.updatedAt || 0) > (byId[c.id].updatedAt || 0))) byId[c.id] = c;
+  });
+  local.chats = Object.keys(byId).map(function (k) { return byId[k]; });
+  function mergeList(a, b) {
+    var map = {}, order = [];
+    (a || []).concat(b || []).forEach(function (x) {
+      if (!x) return;
+      var key = x.id || x.text;
+      if (!key) return;
+      if (!map[key]) { map[key] = x; order.push(key); }
+      else if (((x.updatedAt || x.createdAt || 0) > (map[key].updatedAt || map[key].createdAt || 0))) map[key] = x;
+    });
+    return order.map(function (k) { return map[k]; });
+  }
+  local.memory = mergeList(local.memory, remote.memory);
+  local.tasks = mergeList(local.tasks, remote.tasks);
+  if ((remote.updatedAt || 0) > (local.updatedAt || 0) && remote.settings) {
+    var localKeys = (local.settings && local.settings.apiKeys) || {};
+    local.settings = Object.assign({}, defaultData().settings, remote.settings);
+    local.settings.apiKeys = localKeys;
+  }
+  if (!local.activeChatId && remote.activeChatId && byId[remote.activeChatId])
+    local.activeChatId = remote.activeChatId;
+  local.updatedAt = Math.max(local.updatedAt || 0, remote.updatedAt || 0);
+  return local;
+}
+function cloudPullMerge() {
+  if (!cloud.ready || !cloud.client || !cloud.user || cloud.pulling) return Promise.resolve();
+  cloud.pulling = true;
+  return cloud.client.from('user_data').select('data,updated_at')
+    .eq('user_id', cloud.user.id).maybeSingle()
+    .then(function (res) {
+      cloud.pulling = false;
+      if (res && res.error) return;
+      var remote = res && res.data && res.data.data;
+      if (remote) {
+        state.data = mergeCloudData(state.data, remote);
+        if (!activeChat() && state.data.chats.length) state.data.activeChatId = sortedChats()[0].id;
+        saveJSON(dataKey(), state.data);
+        applySettingsToUI(); renderAgentPanel(); renderChatList(); renderMessages();
+      }
+      cloudPushNow();
+    })
+    .catch(function () { cloud.pulling = false; });
+}
+function cloudPushNow() {
+  if (!cloud.ready || !cloud.client || !cloud.user || state.guest) return Promise.resolve();
+  var payload = JSON.parse(JSON.stringify(state.data));
+  payload.updatedAt = Date.now();
+  if (payload.settings) delete payload.settings.apiKeys;
+  return cloud.client.from('user_data').upsert({
+    user_id: cloud.user.id, data: payload, updated_at: new Date().toISOString()
+  }, { onConflict: 'user_id' }).then(function () {}, function () {});
+}
+function cloudPushSoon() {
+  if (!cloud.ready || !cloud.client || !cloud.user || state.guest) return;
+  clearTimeout(cloud.pushTimer);
+  cloud.pushTimer = setTimeout(cloudPushNow, 1200);
+}
+
 /* ---------- Auth ---------- */
 function setAuthMode(mode) {
   state.authMode = mode;
@@ -491,7 +725,7 @@ function enterApp(username, guest) {
   $('currentUserLabel').textContent = guest ? 'Guest' : username;
   $('userAvatar').textContent = (guest ? 'G' : username.charAt(0)).toUpperCase();
   $('accountSection').classList.toggle('hidden', !!guest);
-  applySettingsToUI();
+  applySettingsToUI(); updateCloudUI();
   renderAgentPanel();
   (state.data.tasks || []).forEach(function (t) { if (!t.done && t.due && t.due > Date.now()) scheduleReminder(t); });
   renderChatList(); renderMessages(); updateOffline();
@@ -500,7 +734,9 @@ function enterApp(username, guest) {
 }
 function logout() {
   if (callState.active) endCall();
-  saveDataNow();
+  saveDataNow(); cloudPushNow();
+  if (cloud.ready && cloud.client) { try { cloud.client.auth.signOut(); } catch (e) {} }
+  cloud.user = null;
   try { localStorage.removeItem(SESSION_KEY); } catch (e) {}
   state.user = null; state.guest = false; state.data = defaultData();
   $('appScreen').classList.add('hidden');
@@ -528,8 +764,18 @@ function handleAuthSubmit(ev) {
   ev.preventDefault();
   var username = $('authUsername').value.trim();
   var password = $('authPassword').value;
-  if (!validUsername(username)) { showAuthError('Username must be 3-40 characters: letters, numbers, _ . - only.'); return; }
+  var looksEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(username);
+  if (cloudConfigured() && !looksEmail) { showAuthError('Please enter your real email address. Your account and chats will open with this email on any device.'); return; }
+  if (!validUsername(username) && !looksEmail) { showAuthError('Enter a username (3-40 characters) or your email.'); return; }
   if (password.length < 4) { showAuthError('Password must be at least 4 characters.'); return; }
+  if (cloudConfigured()) {
+    if (password.length < 6) { showAuthError('Password must be at least 6 characters for cloud account.'); return; }
+    var submitBtn = $('authSubmit'); submitBtn.disabled = true;
+    cloudAuthSubmit(username, password, state.authMode)
+      .catch(function (err) { showAuthError(cloudErrorText(err)); })
+      .then(function () { submitBtn.disabled = false; });
+    return;
+  }
   var users = loadUsers();
   var key = username.toLowerCase();
   if (state.authMode === 'signup') {
@@ -642,16 +888,27 @@ function messageHTML(msg, isLastAssistant) {
   }
   var extra = '';
   if (msg.failed) extra = '<div class="failed-note">' + SVG.warn + ' This reply failed. <button class="btn btn-soft btn-small retry-btn" type="button" data-msg-action="retry">Retry</button></div>';
-  if (msg.rateLimited) extra = '<div class="failed-note">' + SVG.clock + ' All free AI services are busy right now. <span class="countdown"></span> <button class="btn btn-soft btn-small retry-btn" type="button" data-msg-action="retry">Retry</button></div>';
+  if (msg.rateLimited) extra = '<div class="failed-note">' + SVG.clock + ' This reply could not be completed. Your message is saved. <button class="btn btn-soft btn-small retry-btn" type="button" data-msg-action="retry">Retry</button></div>';
   var imageHTML = '';
   if (msg.image) {
     imageHTML = '<p class="removed-note">Image generation has been removed from Muhib AI.</p>';
   }
   var stepsHTML = '';
   if (msg.steps && msg.steps.length) {
-    stepsHTML = '<div class="agent-steps">' + msg.steps.map(function (st) {
-      return '<div class="agent-step done"><span class="step-check">' + SVG.check + '</span>' + esc(st) + '</div>';
+    stepsHTML = '<div class="agent-steps"><div class="agent-steps-head">Progress</div>' + msg.steps.map(function (st, i) {
+      var tm = msg.stepTimes && msg.stepTimes[i] ? '<span class="step-time">' + esc(msg.stepTimes[i]) + '</span>' : '';
+      return '<div class="agent-step done"><span class="step-check">' + SVG.check + '</span><span class="step-label">' + esc(st) + '</span>' + tm + '</div>';
     }).join('') + '</div>';
+  }
+  var linkHTML = '';
+  if (msg.linkCard && msg.linkCard.url) {
+    linkHTML = '<div class="link-card"><div class="link-card-meta"><strong>' + esc(msg.linkCard.title || 'Open link') + '</strong>' +
+      '<small>' + esc(msg.linkCard.url) + '</small></div>' +
+      '<a class="btn btn-primary btn-small" href="' + esc(msg.linkCard.url) + '" target="_blank" rel="noopener noreferrer">Open in new tab</a></div>';
+  }
+  var agentBtnHTML = '';
+  if (msg.askAgentOn) {
+    agentBtnHTML = '<div class="agent-ask"><button class="btn btn-primary btn-small" type="button" data-msg-action="turn-agent-on">Turn on Agent mode</button></div>';
   }
   var attachHTML = '';
   if (msg.attachments && msg.attachments.length) {
@@ -663,7 +920,7 @@ function messageHTML(msg, isLastAssistant) {
   var artifacts = msg.role === 'assistant' ? extractArtifacts(msg.content) : [];
   var artifactHTML = registerArtifacts(msg.id, artifacts);
   return '<div class="msg-avatar">' + (msg.role === 'user' ? 'You'.charAt(0) : SVG.logo) + '</div>' +
-    '<div class="msg-bubble">' + stepsHTML + '<div class="msg-content">' + renderMarkdown(msg.content, artifacts.length > 0) + artifactHTML + attachHTML + imageHTML + '</div>' + extra +
+    '<div class="msg-bubble">' + stepsHTML + '<div class="msg-content">' + renderMarkdown(msg.content, artifacts.length > 0) + artifactHTML + linkHTML + agentBtnHTML + attachHTML + imageHTML + '</div>' + extra +
     '<div class="msg-meta"><span>' + who + ' · ' + esc(fmtTime(msg.ts)) + '</span>' +
     '<span class="msg-actions">' + actions + '</span></div></div>';
 }
@@ -770,21 +1027,41 @@ function fetchModels() { renderProviderOptions(); }
 /* ---------- Sending / AI API ---------- */
 function setGenerating(on) {
   state.generating = on;
-  $('sendBtn').classList.toggle('hidden', on);
+  var send = $('sendBtn');
+  send.disabled = !!on;
+  send.setAttribute('aria-disabled', on ? 'true' : 'false');
+  send.classList.toggle('hidden', on);
   $('stopBtn').classList.toggle('hidden', !on);
+  var mic = $('micBtn'); if (mic) mic.disabled = !!on;
 }
 function buildApiMessages(chat, extraContext) {
-  var msgs = [{ role: 'system', content: systemPrompt() + (extraContext ? '\n\n' + extraContext : '') }];
-  chat.messages.filter(function (m) { return !m.failed && !m.rateLimited; }).slice(-12)
-    .forEach(function (m) {
-      var content = String(m.content || '').slice(0, 4000);
-      if (m.fileContext) content += '\n\n[Attached file content]\n' + String(m.fileContext).slice(0, 16000);
-      msgs.push({ role: m.role, content: content });
-    });
-  return msgs;
+  var sys = systemPrompt() + (extraContext ? '\n\n' + String(extraContext).slice(0, 9000) : '');
+  var msgs = [{ role: 'system', content: sys }];
+  var history = chat.messages.filter(function (m) { return !m.failed && !m.rateLimited; }).slice(-8);
+  var budget = 15000;
+  var picked = [];
+  for (var i = history.length - 1; i >= 0; i--) {
+    var m = history[i];
+    var cap = (i === history.length - 1 && m.role === 'user') ? 6000 : 2200;
+    var content = String(m.content || '').slice(0, cap);
+    if (content.length > budget && picked.length) continue;
+    budget -= content.length;
+    picked.unshift({ role: m.role, content: content });
+    if (budget <= 0) break;
+  }
+  return msgs.concat(picked);
 }
 function typewriter(row, msg, fullText, done) {
   state.stopTyping = false;
+  if (String(fullText).indexOf('```') !== -1) {
+    msg.content = fullText;
+    var arts = extractArtifacts(fullText);
+    row.querySelector('.msg-content').innerHTML =
+      renderMarkdown(fullText, arts.length > 0) + registerArtifacts(msg.id, arts);
+    scrollToBottom();
+    setTimeout(done, 60);
+    return;
+  }
   var contentEl = row.querySelector('.msg-content');
   var i = 0;
   var step = Math.max(4, Math.ceil(fullText.length / 45));
@@ -803,56 +1080,169 @@ function typewriter(row, msg, fullText, done) {
     done();
   }
 }
-function chainForMode() {
-  var byId = {};
-  PROVIDERS.forEach(function (p) { byId[p.id] = p; });
-  var order = currentMode() === 'smart'
-    ? ['ovh', 'kilo', 'freeai', 'pollinations', 'llm7']
-    : ['kilo', 'freeai', 'ovh', 'pollinations', 'llm7'];
-  return order.map(function (id) { return byId[id]; }).filter(Boolean);
+/* Robust provider layer (live-tested 2026-12-23):
+   Big code replies take 15-50s on free servers, so short fixed timeouts
+   killed every attempt. Now: streaming (first words in ~1s), idle-based
+   timeouts, many model attempts, silent retry rounds with backoff, and
+   progress updates instead of a "servers busy" dead end. */
+var deadCombos = {}; /* model-invalid combos, skipped for this session */
+function attemptList(big) {
+  var combos = big ? [
+    ['kilo', 'kilo-auto/free'], ['kilo', 'upstage/solar-mini-4-5-free'],
+    ['freeai', 'auto-coding'], ['freeai', 'qwen7b'],
+    ['kilo', '~recursive/flint-latest:free'], ['freeai', 'auto'],
+    ['ovh', 'gpt-oss-20b'], ['llm7', 'gpt-oss:20b'], ['pollinations', 'openai-fast']
+  ] : [
+    ['kilo', 'kilo-auto/free'], ['freeai', 'auto-fast'],
+    ['kilo', 'upstage/solar-mini-4-5-free'], ['freeai', 'qwen7b'],
+    ['kilo', '~recursive/flint-latest:free'], ['freeai', 'auto'],
+    ['ovh', 'gpt-oss-20b'], ['llm7', 'gpt-oss:20b'], ['pollinations', 'openai-fast']
+  ];
+  if (currentMode() === 'smart') combos.splice(2, 0, ['freeai', 'auto-coding']);
+  return combos.map(function (c) {
+    return { provider: providerById(c[0]), model: c[1], key: c[0] + '|' + c[1] };
+  }).filter(function (a) { return a.provider && !deadCombos[a.key]; });
 }
-var PROVIDER_TIMEOUT = { kilo: 12000, freeai: 14000, ovh: 12000, pollinations: 14000, llm7: 14000 };
-function callAI(chat, onAbortReady, customMessages) {
+function sleepMs(ms) { return new Promise(function (res) { setTimeout(res, ms); }); }
+function callAI(chat, onAbortReady, customMessages, opts) {
+  opts = opts || {};
   var messages = customMessages || buildApiMessages(chat);
   var temperature = Number(state.data.settings.temperature);
-  var chain = chainForMode();
-  var lastError = null, aborted = false;
-  function tryProvider(idx) {
-    if (idx >= chain.length) return Promise.reject(lastError || { empty: true });
-    var p = chain[idx];
-    var timedOut = false;
+  var lastText = '';
+  for (var i = messages.length - 1; i >= 0; i--)
+    if (messages[i].role === 'user') { lastText = String(messages[i].content || ''); break; }
+  var big = opts.big != null ? opts.big
+    : (userAskedCode(chat) || lastText.length > 400 || messages.length > 4 && /continue exactly/i.test(lastText));
+  var maxTokens = opts.maxTokens || (big ? 8000 : 2500);
+  var rounds = opts.rounds || 3;
+  var attemptNo = 0, lastError = null, userAborted = false;
+
+  function notify(label) { if (opts.onProgress) { try { opts.onProgress(label); } catch (e) {} } }
+
+  function tryAttempt(att) {
+    attemptNo++;
+    if (attemptNo > 1) notify('Still working… trying another server (attempt ' + attemptNo + ')');
+    var timedOut = false, gotBytes = false, text = '', finish = '';
     var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
     if (onAbortReady) onAbortReady(ctrl);
-    var timer = setTimeout(function () {
+    var firstMs = big ? 30000 : 20000;
+    var idleMs = big ? 35000 : 22000;
+    var totalMs = big ? 200000 : 90000;
+    var started = Date.now(), idleTimer = null, totalTimer = null;
+    function armIdle(ms) {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(function () {
+        timedOut = true;
+        if (ctrl) { try { ctrl.abort(); } catch (e) {} }
+      }, ms);
+    }
+    armIdle(firstMs);
+    totalTimer = setTimeout(function () {
       timedOut = true;
       if (ctrl) { try { ctrl.abort(); } catch (e) {} }
-    }, PROVIDER_TIMEOUT[p.id] || 15000);
-    var opts = { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: p.models[0], messages: messages, temperature: temperature, max_tokens: 4000 }) };
-    if (ctrl) opts.signal = ctrl.signal;
-    return fetch(p.url, opts).then(function (res) {
-      clearTimeout(timer);
-      if (res.status === 429) throw { rateLimited: true, wait: 30 };
-      if (!res.ok) throw { http: res.status };
-      return res.json();
-    }).then(function (data) {
-      var text = '', finish = '';
-      if (data && data.choices && data.choices[0]) {
-        var c = data.choices[0];
-        text = (c.message && c.message.content) || c.text || '';
-        finish = c.finish_reason || '';
+    }, totalMs);
+    function cleanup() { clearTimeout(idleTimer); clearTimeout(totalTimer); }
+    var reqOpts = { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: att.model, messages: messages, temperature: temperature,
+        max_tokens: maxTokens, stream: true }) };
+    if (ctrl) reqOpts.signal = ctrl.signal;
+    var lastNotifyLen = 0;
+    function onChunkText(piece) {
+      if (!piece) return;
+      gotBytes = true; text += piece; armIdle(idleMs);
+      if (text.length - lastNotifyLen >= 2500) {
+        lastNotifyLen = text.length;
+        notify((big ? 'Writing code… ' : 'Writing… ') + text.length + ' characters so far');
       }
+    }
+    return fetch(att.provider.url, reqOpts).then(function (res) {
+      gotBytes = true; armIdle(idleMs);
+      if (!res.ok) {
+        return res.text().catch(function () { return ''; }).then(function (body) {
+          var err = { http: res.status, body: String(body || '').slice(0, 300) };
+          if (res.status === 400 || res.status === 404) deadCombos[att.key] = true;
+          throw err;
+        });
+      }
+      var ctype = (res.headers && res.headers.get) ? (res.headers.get('content-type') || '') : '';
+      if (!res.body || !res.body.getReader || ctype.indexOf('json') !== -1) {
+        return res.json().then(function (data) {
+          var c = data && data.choices && data.choices[0];
+          if (c) { onChunkText((c.message && c.message.content) || c.text || ''); finish = c.finish_reason || ''; }
+        });
+      }
+      var reader = res.body.getReader();
+      var decoder = new TextDecoder();
+      var buf = '';
+      function pump() {
+        return reader.read().then(function (r) {
+          if (r.done) return;
+          armIdle(idleMs);
+          buf += decoder.decode(r.value, { stream: true });
+          var lines = buf.split('\n'); buf = lines.pop();
+          lines.forEach(function (line) {
+            line = line.trim();
+            if (line.indexOf('data:') !== 0) return;
+            var payload = line.slice(5).trim();
+            if (!payload || payload === '[DONE]') return;
+            try {
+              var j = JSON.parse(payload);
+              var c = j.choices && j.choices[0];
+              if (!c) return;
+              if (c.finish_reason) finish = c.finish_reason;
+              var d = c.delta || c.message || {};
+              onChunkText(d.content || '');
+            } catch (e) { /* partial JSON line, ignore */ }
+          });
+          return pump();
+        });
+      }
+      return pump();
+    }).then(function () {
+      cleanup();
       text = String(text || '').trim();
       if (!text) throw { empty: true };
-      return { text: text, finish: finish };
+      return { text: text, finish: finish || 'stop' };
     }).catch(function (err) {
-      clearTimeout(timer);
-      if (err && err.name === 'AbortError' && !timedOut) { aborted = true; err.aborted = true; throw err; }
-      lastError = err;
-      return tryProvider(idx + 1);
+      cleanup();
+      if (err && err.name === 'AbortError' && !timedOut) {
+        userAborted = true; err.aborted = true; throw err;
+      }
+      /* Stream died midway but we already have most of the reply:
+         hand it back and let auto-continuation finish the code. */
+      var partial = String(text || '').trim();
+      if (partial.length >= 400) return { text: partial, finish: 'length' };
+      err = err || { empty: true };
+      err.timedOut = timedOut; err.gotBytes = gotBytes;
+      throw err;
     });
   }
-  return tryProvider(0);
+
+  function runRound(round) {
+    var combos = attemptList(big);
+    var idx = 0;
+    function next() {
+      if (userAborted) return Promise.reject({ aborted: true });
+      if (idx >= combos.length) return Promise.reject(lastError || { empty: true });
+      var att = combos[idx++];
+      return tryAttempt(att).catch(function (err) {
+        if (err && err.aborted) throw err;
+        lastError = err;
+        return next();
+      });
+    }
+    return next().catch(function (err) {
+      if (err && err.aborted) throw err;
+      if (round >= rounds) throw err;
+      var wait = [3000, 7000, 15000][Math.min(round - 1, 2)];
+      notify('Still working… servers are slow, retrying in a few seconds');
+      return sleepMs(wait).then(function () {
+        if (userAborted) throw { aborted: true };
+        return runRound(round + 1);
+      });
+    });
+  }
+  return runRound(1);
 }
 function lastUserText(chat) {
   for (var i = chat.messages.length - 1; i >= 0; i--)
@@ -869,6 +1259,13 @@ function looksTruncated(text, finish) {
   var tail = t.trim().slice(-160);
   if (/(TODO|rest of (the )?code|remaining code|code continues|continued below|\.\.\.\s*$)/i.test(tail)) return true;
   if (fences >= 2 && /[{(,=+\-*/<>]\s*$/.test(t.trim())) return true;
+  var blocks = t.match(/```([\w+#-]*)\n([\s\S]*?)```/g) || [];
+  for (var i = 0; i < blocks.length; i++) {
+    var inner = blocks[i].replace(/^```[\w+#-]*\n/, '').replace(/```$/, '');
+    if (/<!DOCTYPE html|<html[\s>]/i.test(inner) && !/<\/html>\s*$/i.test(inner.trim())) return true;
+    var open = (inner.match(/\{/g) || []).length, close = (inner.match(/\}/g) || []).length;
+    if (open - close >= 3) return true;
+  }
   return false;
 }
 function userAskedCode(chat) {
@@ -888,21 +1285,24 @@ function stitchContinuation(partial, next) {
   var sep = /```\s*$/.test(a.trim()) ? '\n' : '';
   return a + sep + b;
 }
-function completeReply(chat, result, statusRow, onAbortReady, roundsLeft) {
+function completeReply(chat, result, statusRow, onAbortReady, roundsLeft, progress) {
   var text = result.text;
   var needsMore = looksTruncated(text, result.finish) ||
-    (userAskedCode(chat) && text.indexOf('```') === -1 && roundsLeft === 3);
+    (userAskedCode(chat) && text.indexOf('```') === -1 && roundsLeft >= 4);
   if (!needsMore || roundsLeft <= 0) return Promise.resolve(text);
-  if (statusRow) {
+  if (progress) progress.active('Completing the full code…');
+  else if (statusRow) {
     var el = statusRow.querySelector('.msg-content');
     if (el) el.innerHTML = '<p class="completing-note">Completing code…</p>';
   }
   var msgs = buildApiMessages(chat);
   msgs.push({ role: 'assistant', content: text.slice(-6000) });
   msgs.push({ role: 'user', content: 'Your previous reply was incomplete or cut off. Continue EXACTLY from where you stopped and finish the complete code. Do not repeat what you already wrote, do not restart, do not use placeholders or TODO. If the code block was left open, continue inside it and close it properly at the end with ```. If you gave no code block, now give the complete code in one fenced block with its file name.' });
-  return callAI(chat, onAbortReady, msgs).then(function (next) {
+  return callAI(chat, onAbortReady, msgs, { big: true, rounds: 3,
+    onProgress: progress ? function (label) { progress.active(label); } : null }).then(function (next) {
     var stitched = stitchContinuation(text, next.text);
-    return completeReply(chat, { text: stitched, finish: next.finish }, statusRow, onAbortReady, roundsLeft - 1);
+    if (progress) progress.done('Completed more code');
+    return completeReply(chat, { text: stitched, finish: next.finish }, statusRow, onAbortReady, roundsLeft - 1, progress);
   }).catch(function (err) {
     if (err && (err.aborted || err.name === 'AbortError')) throw err;
     return text;
@@ -910,90 +1310,107 @@ function completeReply(chat, result, statusRow, onAbortReady, roundsLeft) {
 }
 function requestReply(chat) {
   var userText = lastUserText(chat);
-  var instant = creatorAnswer(userText);
-  if (instant) {
-    var im = { id: uid(), role: 'assistant', content: '', ts: Date.now() };
+  var lang = replyLang(userText);
+  function instantReply(text, steps, extra) {
+    var im = { id: uid(), role: 'assistant', content: '', ts: Date.now(), steps: steps || [] };
+    if (extra) for (var k in extra) im[k] = extra[k];
     chat.messages.push(im); chat.updatedAt = Date.now(); autoTitle(chat); saveDataNow();
     var irow = appendRow(im); setGenerating(true);
-    typewriter(irow, im, instant, function () {
+    typewriter(irow, im, text, function () {
       setGenerating(false); saveDataNow(); renderChatList(); renderMessages();
     });
+  }
+  var instant = creatorAnswer(userText);
+  if (instant) { instantReply(instant); return; }
+  /* Open/search command: execute right away in a new tab */
+  var cmd = parseCommand(userText);
+  if (cmd) {
+    var opened = openCommandTab(cmd);
+    instantReply(commandReplyText(cmd, opened, lang),
+      ['Understanding your request', (cmd.kind === 'search' ? 'Searching ' + cmd.siteName + ': ' + cmd.query : 'Opening ' + cmd.siteName), 'Done'],
+      { linkCard: { title: cmd.title, url: cmd.url } });
     return;
   }
-  /* Agent local tools first (memory, tasks, calculator, date...) */
+  /* Web search needs Agent mode */
+  if (!agentOn() && needsSearch(userText)) {
+    instantReply(localText(lang,
+      'This needs a web search for live information, and Agent mode is off. Turn on Agent mode and I will search the web and answer with sources.',
+      'Boss, is ke liye web search chahiye aur Agent mode band hai. Agent mode on kar dein, main web search karke sources ke sath jawab doon ga.',
+      'اس کے لیے ویب تلاش چاہیے اور ایجنٹ موڈ بند ہے۔ ایجنٹ موڈ آن کر دیں۔'),
+      [], { askAgentOn: true, pendingText: userText });
+    return;
+  }
   if (agentOn()) {
     var local = localAgentIntent(userText);
-    if (local) {
-      var lm = { id: uid(), role: 'assistant', content: '', ts: Date.now(), steps: local.steps };
-      chat.messages.push(lm); chat.updatedAt = Date.now(); autoTitle(chat); saveDataNow();
-      var lrow = appendRow(lm); setGenerating(true);
-      typewriter(lrow, lm, local.text, function () {
-        setGenerating(false); saveDataNow(); renderChatList(); renderMessages();
-      });
-      return;
-    }
+    if (local) { instantReply(local.text, local.steps); return; }
   }
   var typingMsg = { id: uid(), role: 'assistant', content: '', ts: Date.now(), steps: [] };
   var row = appendRow(typingMsg);
   setGenerating(true);
-  var steps = [];
+  var progress = agentOn() ? makeProgress(row) : null;
+  if (!progress) row.querySelector('.msg-content').innerHTML = '<span class="typing"><span></span><span></span><span></span></span>';
   var sources = [];
   var extraContext = '';
   var pipeline = Promise.resolve();
-  if (agentOn()) {
-    steps.push('Understanding your request');
-    renderStepsLive(row, [], 'Understanding your request…');
+  if (progress) {
+    progress.active('Understanding your request…');
+    pipeline = pipeline.then(function () {
+      progress.done('Understanding your request');
+      if ((state.data.memory || []).length) progress.done('Using your saved memory');
+      if (userText.length > 220 || /\b(step by step|plan|phir|and then|first.*then)\b/i.test(userText))
+        progress.done('Planning the steps');
+    });
     if (needsSearch(userText)) {
       pipeline = pipeline.then(function () {
-        renderStepsLive(row, steps, 'Searching the web…');
+        progress.active('Searching the web…');
         return webSearch(userText).then(function (found) {
           sources = found;
-          steps.push(found.length ? 'Searched the web (' + found.length + ' sources)' : 'Searched the web');
+          progress.done(found.length ? 'Searched the web (' + found.length + ' sources)' : 'Searched the web');
           extraContext += searchContext(found);
           if (!found.length) extraContext += '\nWeb search returned no results. Answer from your knowledge and say you could not verify live information.';
         });
       });
     }
-    var lastMsg = chat.messages[chat.messages.length - 1];
     var prevFile = lastCodeFile(chat);
-    if (prevFile && wantsCodeEdit(userText) && userAskedCode(chat) === false) {
-      steps.push('Updating your file ' + prevFile.filename);
+    if (prevFile && wantsCodeEdit(userText) && !userAskedCode(chat)) {
+      pipeline = pipeline.then(function () { progress.done('Updating your file ' + prevFile.filename); });
       extraContext += '\nThe user wants a change to their existing file ' + prevFile.filename +
         '. Give the COMPLETE updated file in one fenced code block with the file name.\n```' + prevFile.lang + '\n' +
         prevFile.code.slice(0, 12000) + '\n```';
     } else if (userAskedCode(chat)) {
-      steps.push('Writing complete code file');
+      pipeline = pipeline.then(function () { progress.active('Writing complete code file…'); });
     }
-    if ((state.data.memory || []).length) steps.push('Using your saved memory');
-    if (userText.length > 220 || /\b(step by step|plan|phir|and then|first.*then)\b/i.test(userText))
-      steps.push('Planning the steps');
-  } else {
-    row.querySelector('.msg-content').innerHTML = '<span class="typing"><span></span><span></span><span></span></span>';
   }
   pipeline.then(function () {
-    if (agentOn()) renderStepsLive(row, steps, 'Writing your answer…');
+    if (progress && !userAskedCode(chat)) progress.active('Writing your answer…');
     var msgs = buildApiMessages(chat, extraContext);
-    return callAI(chat, function (ctrl) { state.abort = ctrl; }, msgs);
+    return callAI(chat, function (ctrl) { state.abort = ctrl; }, msgs,
+      { onProgress: progress ? function (label) { progress.active(label); } : null });
   }).then(function (result) {
-    return completeReply(chat, result, row, function (ctrl) { state.abort = ctrl; }, 3);
+    return completeReply(chat, result, row, function (ctrl) { state.abort = ctrl; }, 5, progress);
   }).then(function (text) {
     if (sources.length && text.indexOf('**Sources:**') === -1) text += sourcesFooter(sources);
-    if (agentOn()) { steps.push('Done'); typingMsg.steps = steps; }
+    if (progress) {
+      if (userAskedCode(chat)) progress.done('Code file ready');
+      progress.finish('Done');
+      typingMsg.steps = progress.steps; typingMsg.stepTimes = progress.times;
+    }
     chat.messages.push(typingMsg); chat.updatedAt = Date.now(); autoTitle(chat);
     typewriter(row, typingMsg, text, function () {
       setGenerating(false); saveDataNow(); renderChatList(); renderMessages();
     });
   }).catch(function (err) {
+    if (progress) progress.stop();
     setGenerating(false);
     if (err && (err.aborted || err.name === 'AbortError')) {
       typingMsg.content = 'Generation stopped.';
       chat.messages.push(typingMsg); saveDataNow(); renderMessages(); return;
     }
-    if (err && err.rateLimited) {
-      typingMsg.content = 'Muhib AI is busy right now. Please wait a few seconds and tap Retry — your message is saved.';
-      typingMsg.rateLimited = true;
+    if (err && (err.http === 429 || err.rateLimited)) {
+      typingMsg.content = 'I tried several servers again and again but could not get a reply this time. Your message is saved — tap Retry and I will try again right away.';
+      typingMsg.failed = true;
       chat.messages.push(typingMsg); chat.updatedAt = Date.now(); saveDataNow();
-      renderMessages(); startCountdown(typingMsg.id, err.wait || 30);
+      renderMessages();
       return;
     }
     typingMsg.content = navigator.onLine === false
@@ -1003,25 +1420,6 @@ function requestReply(chat) {
     chat.messages.push(typingMsg); chat.updatedAt = Date.now(); saveDataNow();
     renderMessages();
   });
-}
-function startCountdown(msgId, seconds) {
-  var row = document.querySelector('[data-msg-id="' + msgId + '"]');
-  if (!row) return;
-  var label = row.querySelector('.countdown');
-  var btn = row.querySelector('[data-msg-action="retry"]');
-  var left = seconds;
-  function update() {
-    if (!document.body.contains(row)) return;
-    if (left > 0) {
-      if (label) label.textContent = 'You can retry in ' + left + 's.';
-      if (btn) { btn.disabled = true; btn.textContent = 'Retry in ' + left + 's'; }
-      left--; setTimeout(update, 1000);
-    } else {
-      if (label) label.textContent = 'You can retry now.';
-      if (btn) { btn.disabled = false; btn.textContent = 'Retry'; }
-    }
-  }
-  update();
 }
 function sendMessage(text) {
   text = String(text || '').trim();
@@ -1086,6 +1484,114 @@ function imageRefusal(text) {
   if (/\b(banao|bana|tasveer|mujhe|mujhy|mere|meray|ki|ka)\b/i.test(String(text || '')))
     return 'Sorry, Muhib AI mein image banana available nahi hai. Main text, code aur ideas mein madad kar sakta hoon.';
   return 'Sorry, image generation is not available in Muhib AI. I can help with text, code and ideas instead.';
+}
+
+
+
+/* ---------- Open / search commands (chat + call, new tab) ---------- */
+var COMMAND_SITES = {
+  youtube:   { name: 'YouTube', home: 'https://www.youtube.com/', search: 'https://www.youtube.com/results?search_query=' },
+  google:    { name: 'Google', home: 'https://www.google.com/', search: 'https://www.google.com/search?q=' },
+  instagram: { name: 'Instagram', home: 'https://www.instagram.com/', search: 'https://www.instagram.com/explore/search/keyword/?q=' },
+  facebook:  { name: 'Facebook', home: 'https://www.facebook.com/', search: 'https://www.facebook.com/search/top?q=' },
+  tiktok:    { name: 'TikTok', home: 'https://www.tiktok.com/', search: 'https://www.tiktok.com/search?q=' },
+  whatsapp:  { name: 'WhatsApp Web', home: 'https://web.whatsapp.com/', search: null },
+  gmail:     { name: 'Gmail', home: 'https://mail.google.com/', search: 'https://mail.google.com/mail/u/0/#search/' },
+  maps:      { name: 'Google Maps', home: 'https://www.google.com/maps', search: 'https://www.google.com/maps/search/?api=1&query=' },
+  wikipedia: { name: 'Wikipedia', home: 'https://en.wikipedia.org/', search: 'https://en.wikipedia.org/w/index.php?search=' },
+  github:    { name: 'GitHub', home: 'https://github.com/', search: 'https://github.com/search?q=' },
+  twitter:   { name: 'X (Twitter)', home: 'https://x.com/', search: 'https://x.com/search?q=' },
+  x:         { name: 'X (Twitter)', home: 'https://x.com/', search: 'https://x.com/search?q=' },
+  amazon:    { name: 'Amazon', home: 'https://www.amazon.com/', search: 'https://www.amazon.com/s?k=' },
+  daraz:     { name: 'Daraz', home: 'https://www.daraz.pk/', search: 'https://www.daraz.pk/catalog/?q=' },
+  chatgpt:   { name: 'ChatGPT', home: 'https://chatgpt.com/', search: null },
+  spotify:   { name: 'Spotify', home: 'https://open.spotify.com/', search: 'https://open.spotify.com/search/' }
+};
+function cleanQuery(q) {
+  return String(q || '').replace(/^(?:please|plz|bhai|boss)\s+/i, '')
+    .replace(/\s+(?:please|plz|karo|kar do|kardo|karna|chalao|lagao|dikhao)\s*$/i, '')
+    .replace(/^["'“”]+|["'“”]+$/g, '').trim();
+}
+function parseCommand(text) {
+  var t = String(text || '').trim();
+  if (!t || t.length > 300) return null;
+  var low = t.toLowerCase();
+  var siteNames = Object.keys(COMMAND_SITES).join('|');
+  var m;
+  /* directions: "directions to X" / "X ka rasta" */
+  m = t.match(/^(?:please\s+)?(?:directions?\s+to|route\s+to|rasta\s+(?:batao\s+)?(?:to\s+)?)\s+(.+)$/i) ||
+      t.match(/^(.+?)\s+(?:ka|ki)\s+(?:rasta|directions?)\s*(?:batao|dikhao)?$/i);
+  if (m && cleanQuery(m[1])) {
+    var dq = cleanQuery(m[1]);
+    return { site: 'maps', siteName: 'Google Maps', query: dq, kind: 'directions',
+      url: 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(dq),
+      title: 'Directions to ' + dq };
+  }
+  /* "open youtube and search X" / "youtube kholo aur X search karo" */
+  m = t.match(new RegExp('^(?:please\\s+)?(?:open|kholo|khol do|chalao|launch)\\s+(' + siteNames + ')(?:\\s+(?:and|aur|phir)\\s+(?:search|dhoondo|talash karo|find)\\s+(.+))?$', 'i')) ||
+      t.match(new RegExp('^(' + siteNames + ')\\s+(?:kholo|khol do|open karo|chalao)(?:\\s+(?:aur|and|phir)\\s+(.+?)\\s+(?:search karo|dhoondo|talash karo|search))?$', 'i'));
+  if (m) {
+    var site1 = COMMAND_SITES[m[1].toLowerCase()];
+    var q1 = m[2] ? cleanQuery(m[2]) : '';
+    if (q1 && site1.search) return { site: m[1].toLowerCase(), siteName: site1.name, query: q1, kind: 'search',
+      url: site1.search + encodeURIComponent(q1), title: site1.name + ': ' + q1 };
+    return { site: m[1].toLowerCase(), siteName: site1.name, query: '', kind: 'open',
+      url: site1.home, title: 'Open ' + site1.name };
+  }
+  /* "search X on youtube" / "youtube par X search karo" / "google par X dhoondo" */
+  m = t.match(new RegExp('^(?:please\\s+)?(?:search|find|dhoondo|talash karo)\\s+(.+?)\\s+(?:on|in|par|pe)\\s+(' + siteNames + ')\\s*(?:karo)?$', 'i')) ||
+      t.match(new RegExp('^(' + siteNames + ')\\s+(?:par|pe|mein|me|on)\\s+(.+?)\\s+(?:search karo|search|dhoondo|talash karo|find karo|chalao|lagao)$', 'i'));
+  if (m) {
+    var isSiteFirst = !!COMMAND_SITES[String(m[1]).toLowerCase()];
+    var siteKey = (isSiteFirst ? m[1] : m[2]).toLowerCase();
+    var query = cleanQuery(isSiteFirst ? m[2] : m[1]);
+    var site2 = COMMAND_SITES[siteKey];
+    if (query && site2) {
+      if (site2.search) return { site: siteKey, siteName: site2.name, query: query, kind: 'search',
+        url: site2.search + encodeURIComponent(query), title: site2.name + ': ' + query };
+      return { site: siteKey, siteName: site2.name, query: query, kind: 'open', url: site2.home, title: 'Open ' + site2.name };
+    }
+  }
+  /* "youtube par X" (short, call style) — only with a clear search verb missing is ambiguous, skip */
+  /* generic search: "google karo X" / "search karo X" -> Google */
+  m = t.match(/^(?:google\s+(?:karo|search karo)|search\s+karo|dhoondo|talash\s+karo)\s+(.+)$/i);
+  if (m && cleanQuery(m[1])) {
+    var gq = cleanQuery(m[1]);
+    return { site: 'google', siteName: 'Google', query: gq, kind: 'search',
+      url: COMMAND_SITES.google.search + encodeURIComponent(gq), title: 'Google: ' + gq };
+  }
+  /* open a domain: "open example.com" / "example.com kholo" */
+  m = t.match(/^(?:please\s+)?(?:open|kholo|khol do|visit)\s+((?:https?:\/\/)?[\w-]+(?:\.[\w-]+)+(?:\/[^\s]*)?)$/i) ||
+      t.match(/^((?:https?:\/\/)?[\w-]+(?:\.[\w-]+)+)\s+(?:kholo|khol do|open karo)$/i);
+  if (m) {
+    var dom = m[1].replace(/^https?:\/\//i, '');
+    if (/^(localhost|127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(dom)) return null;
+    return { site: 'web', siteName: dom, query: '', kind: 'open', url: 'https://' + dom, title: 'Open ' + dom };
+  }
+  return null;
+}
+function openCommandTab(cmd) {
+  var win = null;
+  try { win = window.open(cmd.url, '_blank', 'noopener,noreferrer'); } catch (e) {}
+  return !!win;
+}
+function commandReplyText(cmd, opened, lang) {
+  if (cmd.kind === 'search') {
+    return localText(lang,
+      (opened ? 'Done! I opened ' : 'Here is the link for ') + cmd.siteName + ' in a new tab and searched: "' + cmd.query + '".' + (opened ? '' : ' Tap the button below to open it.'),
+      'Ho gaya Boss! ' + cmd.siteName + ' naye tab mein ' + (opened ? 'khol diya hai aur search kar diya hai' : 'ka link de diya hai, neeche button dabayein') + ': "' + cmd.query + '".',
+      'ہو گیا! ' + cmd.siteName + ' نئے ٹیب میں کھول دیا اور تلاش کیا: "' + cmd.query + '"۔');
+  }
+  if (cmd.kind === 'directions') {
+    return localText(lang,
+      (opened ? 'Done! I opened directions to ' : 'Here are directions to ') + cmd.query + ' in a new tab.' + (opened ? '' : ' Tap the button below.'),
+      'Ho gaya Boss! ' + cmd.query + ' ka rasta naye tab mein ' + (opened ? 'khol diya hai.' : 'de diya hai, neeche button dabayein.'),
+      'ہو گیا! ' + cmd.query + ' کا راستہ کھول دیا۔');
+  }
+  return localText(lang,
+    (opened ? 'Done! I opened ' : 'Here is the link for ') + cmd.siteName + ' in a new tab.' + (opened ? '' : ' Tap the button below to open it.'),
+    'Ho gaya Boss! ' + cmd.siteName + ' naye tab mein ' + (opened ? 'khol diya hai.' : 'ka link de diya hai, neeche button dabayein.'),
+    'ہو گیا! ' + cmd.siteName + ' نئے ٹیب میں کھول دیا۔');
 }
 
 
@@ -1371,22 +1877,48 @@ function wantsCodeEdit(text) {
   return /\b(fix|improve|change|update|add|remove|make it|is mein|isme|theek karo|badlo|behtar)\b/i.test(String(text || ''));
 }
 
-/* Agent steps live UI */
-function renderStepsLive(row, steps, activeLabel) {
-  var el = row.querySelector('.msg-content'); if (!el) return;
-  var html = '<div class="agent-steps">' + steps.map(function (st) {
-    return '<div class="agent-step done"><span class="step-check">' + SVG.check + '</span>' + esc(st) + '</div>';
+/* Agent steps live UI — real-time progress points with elapsed time */
+function stepsHTMLLive(steps, times, activeLabel, startedAt) {
+  var html = '<div class="agent-steps"><div class="agent-steps-head">Working on it' +
+    (startedAt ? ' · ' + Math.max(0, Math.round((Date.now() - startedAt) / 1000)) + 's' : '') + '</div>';
+  html += steps.map(function (st, i) {
+    return '<div class="agent-step done"><span class="step-check">' + SVG.check + '</span>' +
+      '<span class="step-label">' + esc(st) + '</span>' +
+      (times && times[i] ? '<span class="step-time">' + esc(times[i]) + '</span>' : '') + '</div>';
   }).join('');
-  if (activeLabel) html += '<div class="agent-step active"><span class="step-spin"></span>' + esc(activeLabel) + '</div>';
+  if (activeLabel) html += '<div class="agent-step active"><span class="step-spin"></span><span class="step-label">' + esc(activeLabel) + '</span></div>';
   html += '</div>';
-  el.innerHTML = html;
+  return html;
+}
+function renderStepsLive(row, steps, activeLabel, times, startedAt) {
+  var el = row.querySelector('.msg-content'); if (!el) return;
+  el.innerHTML = stepsHTMLLive(steps, times || [], activeLabel, startedAt);
   scrollToBottom();
+}
+function makeProgress(row) {
+  var steps = [], times = [], startedAt = Date.now(), active = '', timer = null;
+  function fmt(ms) { return (Math.round(ms / 100) / 10) + 's'; }
+  function draw() { renderStepsLive(row, steps, active, times, startedAt); }
+  timer = setInterval(function () { if (active) draw(); }, 1000);
+  return {
+    steps: steps, times: times, startedAt: startedAt,
+    active: function (label) { active = label; draw(); },
+    done: function (label) {
+      steps.push(label); times.push(fmt(Date.now() - startedAt)); active = ''; draw();
+    },
+    finish: function (label) {
+      if (label) { steps.push(label); times.push(fmt(Date.now() - startedAt)); }
+      active = ''; clearInterval(timer); draw();
+    },
+    stop: function () { active = ''; clearInterval(timer); }
+  };
 }
 
 /* ---------- Live voice call ---------- */
 var callState = { active: false, muted: false, speaker: true, lang: 'en-US', recog: null,
   busy: false, listening: false, speaking: false, session: 0, timer: null, startedAt: 0,
-  silenceTimer: null, noSpeechCount: 0, interimLine: null, micState: 'unknown', greeted: false };
+  silenceTimer: null, noSpeechCount: 0, interimLine: null, micState: 'unknown', greeted: false,
+  wantListen: false, finalText: '', micStream: null, micAsked: false };
 function callStatus(text, mode) {
   var el = $('callStatus'); if (el) el.textContent = text;
   var wave = $('callWave');
@@ -1533,15 +2065,61 @@ function neuralVoiceBlobURL(text, voiceCode) {
     })
     .catch(function (e) { clearTimeout(timer); throw e; });
 }
-/* Backup natural voice (direct audio URL, works from our origin, CORS *). */
-function backupVoiceURL(text, urdu) {
-  var v = state.data.settings.voice || 'warm';
-  var tl = 'en-US', gender = 'female';
-  if (urdu || v === 'urdu') { tl = 'ur-PK'; gender = v === 'male' ? 'male' : 'female'; }
-  else if (v === 'male') { tl = 'en-US'; gender = 'male'; }
-  else if (v === 'british') { tl = 'en-GB'; gender = 'female'; }
-  return 'https://code.responsivevoice.org/getvoice.php?t=' + encodeURIComponent(text) +
-    '&tl=' + tl + '&pitch=0.5&rate=0.5&vol=1&gender=' + gender;
+/* Urdu voice: Roman Urdu is first converted to Urdu script (correct
+   pronunciation), then spoken by a natural Urdu voice service.
+   The old backup voice service started returning "API key required"
+   (verified live 2026-12-23), so it was replaced. */
+var urduScriptCache = {};
+function toUrduScript(text) {
+  var clean = String(text || '').trim();
+  if (!clean || /[\u0600-\u06FF]/.test(clean)) return Promise.resolve(clean);
+  if (urduScriptCache[clean]) return Promise.resolve(urduScriptCache[clean]);
+  var url = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ur&dt=t&q=' +
+    encodeURIComponent(clean);
+  return fetchJSON(url, 6000).then(function (d) {
+    var out = '';
+    if (d && d[0]) d[0].forEach(function (seg) { if (seg && seg[0]) out += seg[0]; });
+    out = out.trim();
+    if (out && /[\u0600-\u06FF]/.test(out)) { urduScriptCache[clean] = out; return out; }
+    return clean;
+  }).catch(function () { return clean; });
+}
+/* Natural voice service: create audio, poll until ready, return MP3 URL.
+   CORS is open (verified live with our origin); audio plays directly. */
+function voiceServiceURL(text, voice) {
+  var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  var timer = setTimeout(function () { if (ctrl) { try { ctrl.abort(); } catch (e) {} } }, 14000);
+  function opts(extra) {
+    var o = {}; if (ctrl) o.signal = ctrl.signal;
+    if (extra) for (var k in extra) o[k] = extra[k];
+    return o;
+  }
+  function poll(id, tries) {
+    return fetch('https://api.soundoftext.com/sounds/' + id, opts())
+      .then(function (r) { if (!r.ok) throw new Error('voice http ' + r.status); return r.json(); })
+      .then(function (d) {
+        if (d && d.status === 'Done' && d.location) return d.location;
+        if (d && d.status === 'Error') throw new Error('voice failed');
+        if (tries <= 0) throw new Error('voice timeout');
+        return new Promise(function (res) { setTimeout(res, 350); })
+          .then(function () { return poll(id, tries - 1); });
+      });
+  }
+  return fetch('https://api.soundoftext.com/sounds', opts({ method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ engine: 'Google', data: { text: text, voice: voice } }) }))
+    .then(function (r) { if (!r.ok) throw new Error('voice http ' + r.status); return r.json(); })
+    .then(function (d) {
+      if (!d || !d.id) throw new Error('voice failed');
+      return poll(d.id, 24);
+    })
+    .then(function (url) { clearTimeout(timer); return url; })
+    .catch(function (e) { clearTimeout(timer); throw e; });
+}
+function urduVoiceURL(text) {
+  return toUrduScript(text).then(function (script) {
+    return voiceServiceURL(script, 'ur');
+  });
 }
 function playAudioURL(url, token) {
   return new Promise(function (resolve, reject) {
@@ -1593,32 +2171,45 @@ function aiSpeak(text, lang, done, onFallback) {
     if (!fallbackNoted) { fallbackNoted = true; if (onFallback) try { onFallback(); } catch (e) {} }
   }
   var urdu = wantsUrduVoice(text, lang);
-  var chunks = speechChunks(text, urdu ? 170 : 260);
+  /* First chunk short so speaking starts fast; rest prefetched while playing. */
+  var chunks = speechChunks(text, urdu ? 150 : 220);
   if (!chunks.length) { finish(); return; }
   voiceState.speaking = true;
   var voiceCode = (AI_VOICES[state.data.settings.voice] || AI_VOICES.warm).code;
-  function browserChunk(chunk, next) {
-    noteFallback();
-    if (token === voiceState.token) browserSpeak(chunk, urdu ? 'ur-PK' : 'en-US', next); else finish();
-  }
-  function backupChunk(chunk, next) {
-    noteFallback();
-    playAudioURL(backupVoiceURL(chunk, urdu), token).then(next).catch(function () { browserChunk(chunk, next); });
+  var prepared = {};
+  function prepare(i) {
+    if (i >= chunks.length || prepared[i]) return prepared[i];
+    var chunk = chunks[i];
+    var promise;
+    if (urdu) {
+      promise = urduVoiceURL(chunk).catch(function () { return null; });
+    } else {
+      promise = neuralVoiceBlobURL(chunk, voiceCode === 'ur' ? 'af_heart' : voiceCode)
+        .catch(function () {
+          noteFallback();
+          return voiceServiceURL(chunk, state.data.settings.voice === 'british' ? 'en-GB' : 'en-US')
+            .catch(function () { return null; });
+        });
+    }
+    prepared[i] = promise;
+    return promise;
   }
   function speakChunk(i) {
     if (token !== voiceState.token || i >= chunks.length) { finish(); return; }
-    var chunk = chunks[i];
-    var next = function () { speakChunk(i + 1); };
-    if (urdu) { playAudioURL(backupVoiceURL(chunk, true), token).then(next).catch(function () { browserChunk(chunk, next); }); return; }
-    neuralVoiceBlobURL(chunk, voiceCode === 'ur' ? 'af_heart' : voiceCode).then(function (url) {
-      if (token !== voiceState.token) { try { URL.revokeObjectURL(url); } catch (e) {} finish(); return null; }
-      return playAudioURL(url, token);
-    }).then(function (played) {
-      if (played === null) return;
-      next();
-    }).catch(function () {
+    prepare(i); prepare(i + 1); /* prefetch next while this one plays */
+    prepared[i].then(function (url) {
       if (token !== voiceState.token) { finish(); return; }
-      backupChunk(chunk, next);
+      if (!url) {
+        noteFallback();
+        browserSpeak(chunks[i], urdu ? 'ur-PK' : 'en-US', function () { speakChunk(i + 1); });
+        return;
+      }
+      playAudioURL(url, token).then(function () { speakChunk(i + 1); })
+        .catch(function () {
+          if (token !== voiceState.token) { finish(); return; }
+          noteFallback();
+          browserSpeak(chunks[i], urdu ? 'ur-PK' : 'en-US', function () { speakChunk(i + 1); });
+        });
     });
   }
   speakChunk(0);
@@ -1627,7 +2218,7 @@ function testVoice(lang, done) {
   unlockAudio();
   var urdu = lang === 'ur-PK' || (state.data.settings.voice === 'urdu');
   var sample = urdu
-    ? 'Assalamualaikum! Main Muhib AI hoon. Ye meri awaz hai.'
+    ? 'السلام علیکم! میں محب اے آئی ہوں۔ یہ میری آواز ہے، میں بات کرنے کے لیے تیار ہوں۔'
     : 'Hello! I am Muhib AI. This is my voice. I am ready to talk with you.';
   aiSpeak(sample, urdu ? 'ur-PK' : 'en-US', done || function () {});
 }
@@ -1671,10 +2262,9 @@ function interruptCall() {
 }
 function stopRecognition() {
   clearTimeout(callState.silenceTimer);
+  callState.wantListen = false;
   if (callState.recog) {
-    var r = callState.recog; callState.recog = null;
-    r.onresult = null; r.onerror = null; r.onend = null;
-    try { r.abort(); } catch (e) {}
+    try { callState.recog.stop(); } catch (e) {}
   }
   callState.listening = false;
 }
@@ -1687,59 +2277,46 @@ function hideCallFallback() {
   $('callRetryBtn').classList.add('hidden');
   $('callTypeForm').classList.add('hidden');
 }
-function callListen() {
-  if (!callState.active || callState.muted || callState.busy || callState.speaking) return;
+/* One recognition object for the whole call, continuous mode.
+   Restarting a brand-new recognizer after every sentence is what made
+   Android Chrome ask for microphone permission again and again. */
+function ensureRecognition() {
   var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) {
-    showCallFallback('Voice listening is not supported in this browser. Type below to talk.');
-    return;
-  }
-  stopRecognition();
-  var session = callState.session;
+  if (!SR) return null;
+  if (callState.recog) return callState.recog;
   var recog = new SR();
   callState.recog = recog;
-  recog.lang = callState.lang;
   recog.interimResults = true;
-  recog.continuous = false;
+  recog.continuous = true;
   recog.maxAlternatives = 1;
-  var finalText = '', submitted = false;
-  function submit() {
-    if (submitted) return;
-    var text = finalText.trim();
-    if (!text) return;
-    submitted = true;
-    clearTimeout(callState.silenceTimer);
-    clearCallInterim();
-    stopRecognition();
-    if (callState.active && session === callState.session) callHandleUser(text);
-  }
   recog.onresult = function (ev) {
-    if (session !== callState.session) return;
+    if (!callState.active || !callState.wantListen) return;
     callState.noSpeechCount = 0;
     var interim = '';
     for (var i = ev.resultIndex; i < ev.results.length; i++) {
-      if (ev.results[i].isFinal) finalText += ev.results[i][0].transcript + ' ';
+      if (ev.results[i].isFinal) callState.finalText += ev.results[i][0].transcript + ' ';
       else interim += ev.results[i][0].transcript;
     }
-    var shown = (finalText + interim).trim();
+    var shown = (callState.finalText + interim).trim();
     if (shown) { callInterim(shown); callStatus('Listening…', 'listening'); }
     clearTimeout(callState.silenceTimer);
-    if (finalText.trim()) {
-      /* Silence detection: send the utterance after a short pause. */
-      callState.silenceTimer = setTimeout(submit, interim ? 1600 : 1100);
+    if (callState.finalText.trim()) {
+      /* Send after a short pause in speech — fast turn-taking. */
+      callState.silenceTimer = setTimeout(submitUtterance, interim ? 1200 : 750);
     }
   };
   recog.onerror = function (ev) {
-    if (session !== callState.session) return;
     callState.listening = false;
-    if (!callState.active || submitted) return;
+    if (!callState.active) return;
     var err = ev && ev.error;
     if (err === 'not-allowed' || err === 'service-not-allowed') {
-      callTranscript('ai', 'Microphone permission is needed. Tap Retry microphone and choose Allow. If it still fails, open browser site settings and allow the microphone for this site.');
-      showCallFallback('Microphone blocked. Allow microphone permission, then tap Retry.');
+      callState.micState = 'denied'; callState.wantListen = false;
+      callTranscript('ai', 'Microphone permission is needed once. Tap Retry microphone and choose Allow. If it still fails, open browser site settings and allow the microphone for this site.');
+      showCallFallback('Microphone blocked. Allow microphone permission once, then tap Retry.');
       return;
     }
     if (err === 'audio-capture') {
+      callState.wantListen = false;
       showCallFallback('No microphone was found on this device. Type below to talk.');
       return;
     }
@@ -1749,30 +2326,57 @@ function callListen() {
     }
     if (err === 'no-speech') {
       callState.noSpeechCount++;
-      if (callState.noSpeechCount >= 4) {
+      if (callState.noSpeechCount >= 5) {
         callStatus('I cannot hear you. Speak a little louder, or type below.', 'listening');
         $('callTypeForm').classList.remove('hidden');
       }
     }
-    if (!callState.busy && !callState.muted && !callState.speaking)
-      setTimeout(function () { if (session === callState.session) callListen(); }, 500);
+    /* aborted / no-speech: onend will restart if we still want to listen */
   };
   recog.onend = function () {
-    if (session !== callState.session) return;
     callState.listening = false;
-    if (!callState.active || submitted || callState.busy || callState.speaking) return;
-    if (finalText.trim()) { submit(); return; }
-    if (!callState.muted)
-      setTimeout(function () { if (session === callState.session) callListen(); }, 350);
+    if (!callState.active || !callState.wantListen) return;
+    if (callState.finalText && callState.finalText.trim()) { submitUtterance(); return; }
+    if (!callState.busy && !callState.speaking && !callState.muted) {
+      setTimeout(function () { startRecognition(); }, 250);
+    }
   };
+  return recog;
+}
+function startRecognition() {
+  if (!callState.active || !callState.wantListen || callState.listening) return;
+  var recog = ensureRecognition();
+  if (!recog) {
+    showCallFallback('Voice listening is not supported in this browser. Type below to talk.');
+    return;
+  }
+  recog.lang = callState.lang;
   try {
     recog.start();
     callState.listening = true;
     hideCallFallback();
     callStatus('Listening… speak now', 'listening');
   } catch (e) {
-    setTimeout(function () { if (session === callState.session) callListen(); }, 800);
+    /* already started — that is fine, keep listening */
+    callState.listening = true;
   }
+}
+function submitUtterance() {
+  var text = String(callState.finalText || '').trim();
+  callState.finalText = '';
+  clearTimeout(callState.silenceTimer);
+  clearCallInterim();
+  if (!text || !callState.active) return;
+  callState.wantListen = false;
+  if (callState.recog) { try { callState.recog.stop(); } catch (e) {} }
+  callState.listening = false;
+  callHandleUser(text);
+}
+function callListen() {
+  if (!callState.active || callState.muted || callState.busy || callState.speaking) return;
+  callState.finalText = '';
+  callState.wantListen = true;
+  startRecognition();
 }
 function callHandleUser(text) {
   var chat = activeChat() || createChat(false);
@@ -1783,13 +2387,35 @@ function callHandleUser(text) {
   var instant = creatorAnswer(text);
   if (instant) { callReply(chat, instant); return; }
   if (detectImageRequest(text)) { callReply(chat, imageRefusal(text)); return; }
+  var cmd = parseCommand(text);
+  if (cmd) {
+    callStatus('Opening ' + cmd.siteName + '…', 'thinking');
+    var opened = openCommandTab(cmd);
+    var reply = commandReplyText(cmd, opened, replyLang(text));
+    var msg = { id: uid(), role: 'assistant', content: reply, ts: Date.now(),
+      steps: ['Understanding your request', 'Opening ' + cmd.siteName, 'Done'],
+      linkCard: { title: cmd.title, url: cmd.url } };
+    chat.messages.push(msg); chat.updatedAt = Date.now();
+    saveDataNow(); renderChatList(); appendRow(msg);
+    callTranscript('ai', reply);
+    callSpeak(reply, function () {
+      if (callState.active && !callState.muted) callListen();
+    });
+    return;
+  }
+  if (!agentOn() && needsSearch(text)) {
+    callReply(chat, replyLang(text) === 'en'
+      ? 'That needs a web search, and Agent mode is off. Please turn on Agent mode from the menu, then ask me again.'
+      : 'Boss, is ke liye web search chahiye aur Agent mode band hai. Menu se Agent mode on karke phir poochein.');
+    return;
+  }
   if (agentOn()) {
     var local = localAgentIntent(text);
     if (local) { callReply(chat, local.text.replace(/\n/g, '. ')); return; }
   }
   callState.busy = true;
   callStatus('Thinking…', 'thinking');
-  var extra = 'VOICE CALL: You are talking live with the user. Reply like a real conversation: short, natural, 1 to 3 sentences maximum. No markdown, no lists, no code unless the user clearly asks for code. Same language as the user (English or Roman Urdu).';
+  var extra = 'VOICE CALL: You are talking live with the user. Reply like a real conversation: short, natural, 1 to 2 sentences maximum, answer immediately without long thinking. If the user speaks Urdu or Roman Urdu, reply in Urdu script (not Roman Urdu) so the voice pronounces it correctly. No markdown, no lists, no code unless the user clearly asks for code. Same language as the user (English or Roman Urdu).';
   var pipeline = Promise.resolve();
   if (agentOn() && needsSearch(text)) {
     callStatus('Searching…', 'thinking');
@@ -1797,7 +2423,8 @@ function callHandleUser(text) {
   }
   pipeline.then(function () {
     var msgs = buildApiMessages(chat, extra);
-    return callAI(chat, function (ctrl) { state.abort = ctrl; }, msgs);
+    return callAI(chat, function (ctrl) { state.abort = ctrl; }, msgs,
+      { big: false, maxTokens: 350, rounds: 2 });
   }).then(function (result) {
     callState.busy = false;
     if (callState.active) callReply(chat, result.text);
@@ -1833,7 +2460,7 @@ function startCallTimer() {
 }
 function beginCallConversation() {
   var greet = callState.lang === 'ur-PK'
-    ? 'Assalamualaikum! Main Muhib AI hoon. Aap boliye, main sun raha hoon.'
+    ? 'السلام علیکم! میں محب اے آئی ہوں۔ آپ بولیے، میں سن رہا ہوں۔'
     : 'Hello! I am Muhib AI. Go ahead, I am listening.';
   callTranscript('ai', greet);
   callStatus('Speaking…', 'speaking');
@@ -1850,24 +2477,46 @@ function beginCallConversation() {
   });
 }
 function requestMic(session, after) {
-  if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) {
-    callState.micState = 'unknown'; if (after) after(true); return;
-  }
-  navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
-    stream.getTracks().forEach(function (t) { t.stop(); });
-    if (session !== callState.session) return;
+  function ok() {
     callState.micState = 'ok';
     if (after) after(true);
     else if (callState.active && callState.greeted && !callState.muted && !callState.busy && !callState.speaking) callListen();
-  }).catch(function () {
-    if (session !== callState.session) return;
+  }
+  function denied() {
     callState.micState = 'denied';
     if (after) after(false);
     else if (callState.active && callState.greeted) {
-      callTranscript('ai', 'Microphone permission was not allowed. Tap Retry microphone and choose Allow, or type below to talk.');
-      showCallFallback('Microphone permission needed. Tap Allow when asked.');
+      callTranscript('ai', 'Microphone permission was not allowed. Tap Retry microphone and choose Allow once, or type below to talk.');
+      showCallFallback('Microphone permission needed once. Tap Allow when asked.');
     }
-  });
+  }
+  if (callState.micStream && callState.micStream.active) { ok(); return; }
+  function ask() {
+    if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) {
+      callState.micState = 'unknown'; if (after) after(true); return;
+    }
+    callState.micAsked = true;
+    navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
+      .then(function (stream) {
+        /* Keep the stream alive for the whole call: asking again and again
+           is what made the permission prompt repeat. */
+        callState.micStream = stream;
+        if (session !== callState.session) return;
+        ok();
+      }).catch(function () {
+        if (session !== callState.session) return;
+        denied();
+      });
+  }
+  /* If permission is already granted, never prompt again. */
+  if (navigator.permissions && navigator.permissions.query) {
+    navigator.permissions.query({ name: 'microphone' }).then(function (st) {
+      if (session !== callState.session) return;
+      if (st.state === 'granted') { callState.micState = 'ok'; ok(); }
+      else if (st.state === 'denied') denied();
+      else ask();
+    }).catch(ask);
+  } else ask();
 }
 function startCall() {
   unlockAudio(); /* inside the tap: unlocks AI-voice playback */
@@ -1898,6 +2547,11 @@ function startCall() {
 }
 function endCall() {
   callState.active = false; callState.busy = false; callState.speaking = false;
+  callState.wantListen = false; callState.finalText = '';
+  if (callState.micStream) {
+    try { callState.micStream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
+    callState.micStream = null;
+  }
   callState.session++;
   clearInterval(callState.timer);
   clearCallInterim();
@@ -1956,6 +2610,23 @@ function importBackup(file) {
 function changePassword() {
   if (state.guest || !state.user) return;
   var cur = $('currentPassword').value, next = $('newPassword').value;
+  if (cloud.user && cloud.client) {
+    if (next.length < 6) { $('accountMsg').textContent = 'New password must be at least 6 characters.'; return; }
+    var verify = cur && cloud.user.email
+      ? cloud.client.auth.signInWithPassword({ email: cloud.user.email, password: cur })
+      : Promise.resolve({ error: null });
+    verify.then(function (res) {
+      if (res && res.error) { $('accountMsg').textContent = 'Current password is wrong.'; return null; }
+      return cloud.client.auth.updateUser({ password: next });
+    }).then(function (res) {
+      if (!res) return;
+      if (res.error) { $('accountMsg').textContent = cloudErrorText(res.error); return; }
+      $('currentPassword').value = ''; $('newPassword').value = '';
+      $('accountMsg').textContent = 'Password changed successfully.';
+      toast('Password changed.');
+    }).catch(function (err) { $('accountMsg').textContent = cloudErrorText(err); });
+    return;
+  }
   if (next.length < 4) { $('accountMsg').textContent = 'New password must be at least 4 characters.'; return; }
   var users = loadUsers(), rec = users[state.user.toLowerCase()];
   if (!rec) return;
@@ -1974,15 +2645,26 @@ function deleteAccount() {
   if (state.guest || !state.user) return;
   openGeneric({
     title: 'Delete Account?', danger: true, confirmText: 'Delete Everything',
-    text: 'Your account and all chats saved in this browser will be deleted permanently. This cannot be undone.',
+    text: cloud.user
+      ? 'Your synced chats, memory and tasks will be deleted from your account and this device, and you will be signed out. This cannot be undone.'
+      : 'Your account and all chats saved in this browser will be deleted permanently. This cannot be undone.',
     onConfirm: function () {
-      var users = loadUsers(); delete users[state.user.toLowerCase()];
-      saveJSON(USERS_KEY, users);
-      try { localStorage.removeItem(dataKey()); localStorage.removeItem(SESSION_KEY); } catch (e) {}
-      $('settingsModal').classList.add('hidden');
-      state.user = null; state.data = defaultData();
-      $('appScreen').classList.add('hidden'); $('authScreen').classList.remove('hidden');
-      toast('Account deleted.');
+      var finishDelete = function () {
+        var users = loadUsers(); delete users[state.user.toLowerCase()];
+        saveJSON(USERS_KEY, users);
+        try { localStorage.removeItem(dataKey()); localStorage.removeItem(SESSION_KEY); } catch (e) {}
+        $('settingsModal').classList.add('hidden');
+        cloud.user = null; cloud.lastUserId = null;
+        state.user = null; state.data = defaultData();
+        $('appScreen').classList.add('hidden'); $('authScreen').classList.remove('hidden');
+        updateCloudUI();
+        toast('Account data deleted.');
+      };
+      if (cloud.user && cloud.client) {
+        cloud.client.from('user_data').delete().eq('user_id', cloud.user.id)
+          .then(function () { return cloud.client.auth.signOut(); })
+          .then(finishDelete, finishDelete);
+      } else finishDelete();
     }
   });
 }
@@ -2020,6 +2702,7 @@ function autoGrow() {
 }
 function updateCharCount() { $('charCount').textContent = $('composer').value.length + ' / 8000'; }
 function submitComposer() {
+  if (state.generating) { toast('Please wait — Muhib AI is still replying.'); return; }
   var text = $('composer').value;
   if (!text.trim()) return;
   $('composer').value = ''; autoGrow(); updateCharCount();
@@ -2034,6 +2717,7 @@ function bindEvents() {
   $('tabLogin').addEventListener('click', function () { setAuthMode('login'); });
   $('tabSignup').addEventListener('click', function () { setAuthMode('signup'); });
   $('authForm').addEventListener('submit', handleAuthSubmit);
+  if ($('googleBtn')) $('googleBtn').addEventListener('click', continueWithGoogle);
   $('guestBtn').addEventListener('click', function () { enterApp(null, true); toast('You are chatting as Guest.'); });
   $('logoutBtn').addEventListener('click', logout);
   $('newChatBtn').addEventListener('click', function () { createChat(true); });
@@ -2126,7 +2810,12 @@ function bindEvents() {
     var row = btn.closest('.msg-row'); if (!row) return;
     var found = findMsg(row.getAttribute('data-msg-id')); if (!found) return;
     var action = btn.getAttribute('data-msg-action');
-    if (action === 'copy') copyText(found.msg.content, 'Message copied!');
+    if (action === 'turn-agent-on') {
+      state.data.settings.agentMode = true; updateAgentToggle(); saveDataNow();
+      toast('Agent mode on. Searching now…');
+      if (found.msg.pendingText && !state.generating) sendMessage(found.msg.pendingText);
+    }
+    else if (action === 'copy') copyText(found.msg.content, 'Message copied!');
     else if (action === 'speak') speak(found.msg.content);
     else if (action === 'regenerate') regenerate();
     else if (action === 'retry') retryLast(found.chat);
@@ -2265,9 +2954,10 @@ function bindEvents() {
 /* ---------- Init ---------- */
 function init() {
   bindEvents(); setupVoice(); setAuthMode('login'); updateOffline(); updateCharCount();
+  initCloud();
   var session = loadJSON(SESSION_KEY, null);
   if (session && session.guest) enterApp(null, true);
-  else if (session && session.username && loadUsers()[String(session.username).toLowerCase()])
+  else if (session && session.username)
     enterApp(session.username, false);
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
@@ -2276,6 +2966,9 @@ else init();
 /* Small public surface (also used by automated tests). */
 window.MuhibAI = {
   providers: PROVIDERS,
+  callAI: callAI,
+  attemptList: attemptList,
+  buildApiMessages: buildApiMessages,
   creatorAnswer: creatorAnswer,
   renderMarkdown: renderMarkdown,
   flushSave: saveDataNow,
@@ -2300,7 +2993,15 @@ window.MuhibAI = {
   speechChunks: speechChunks,
   wantsUrduVoice: wantsUrduVoice,
   neuralVoiceBlobURL: neuralVoiceBlobURL,
-  backupVoiceURL: backupVoiceURL,
+  urduVoiceURL: urduVoiceURL,
+  toUrduScript: toUrduScript,
+  voiceServiceURL: voiceServiceURL,
+  parseCommand: parseCommand,
+  cloudConfigured: cloudConfigured,
+  continueWithGoogle: continueWithGoogle,
+  mergeCloudData: mergeCloudData,
+  cloudErrorText: cloudErrorText,
+  getCloud: function () { return cloud; },
   testVoice: testVoice,
   unlockAudio: unlockAudio,
   renderAgentPanel: renderAgentPanel,

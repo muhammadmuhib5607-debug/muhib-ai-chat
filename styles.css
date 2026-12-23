@@ -343,3 +343,35 @@ input[type="range"]{width:100%;accent-color:var(--accent);height:34px}
 .agent-menu-toggle.active{background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;border-color:transparent}
 .agent-menu-toggle:not(.active){opacity:.75}
 #callTestVoiceBtn{margin-top:6px}
+
+/* Continue with Google */
+.google-btn{width:100%;display:flex;align-items:center;justify-content:center;gap:12px;background:#fff;color:#1f1f1f;border:1px solid #dadce0;border-radius:999px;padding:13px 20px;font-size:16px;font-weight:600;font-family:inherit;cursor:pointer;box-shadow:0 1px 3px rgba(60,64,67,.18);transition:box-shadow .15s ease,background .15s ease}
+.google-btn:hover{background:#f8f9fa;box-shadow:0 2px 8px rgba(60,64,67,.25)}
+.google-btn:active{background:#f1f3f4}
+.google-btn:disabled{opacity:.6;cursor:wait}
+.google-btn .google-g{width:22px;height:22px;flex:none}
+body[data-theme="dark"] .google-btn{background:#fff;color:#1f1f1f}
+
+/* Real-time progress points */
+.agent-steps-head{font-size:12px;font-weight:900;letter-spacing:.05em;text-transform:uppercase;color:var(--accent);margin-bottom:2px}
+.agent-step .step-label{flex:1;min-width:0}
+.agent-step .step-time{font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.agent-step.active{color:var(--text)}
+
+/* Code in one neat square box */
+.artifact-card{border-radius:14px;border:2px solid var(--border);box-shadow:var(--clay-shadow-sm)}
+.artifact-card .code-block{border-radius:10px}
+.code-block{border-radius:12px}
+.msg-content>:not(pre)>code{border-radius:6px}
+.agent-ask{margin-top:10px}
+
+/* Open/search link card */
+.link-card{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:var(--surface2);border:2px solid var(--border);border-radius:14px;padding:12px 14px;margin-top:11px}
+.link-card-meta{display:flex;flex-direction:column;min-width:0;flex:1}
+.link-card-meta strong{font-size:14.5px;overflow-wrap:anywhere}
+.link-card-meta small{color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.link-card .btn{text-decoration:none;white-space:nowrap}
+
+/* Send disabled while generating */
+.send-btn:disabled{opacity:.45;cursor:not-allowed}
+#micBtn:disabled{opacity:.45;cursor:not-allowed}
